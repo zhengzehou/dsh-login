@@ -99,6 +99,41 @@ export interface Config {
    * user gets the complete boot graph as before.
    */
   uiRoleGate: boolean
+  /**
+   * 外部登录信息接口地址（方案 A）。默认指向同站的
+   * `/webapi/api/v1/dsh/auth/status`；相对路径按当前请求 Host/协议解析。
+   * 显式设为空串时保留原有 UserStore 本地密码校验。非空时 /api/auth/login
+   * 改为服务端调用该接口获取身份，失败返回 401（带 redirectUrl 时前端跳转）
+   * 而不是发会话 Cookie。接口只由服务端调用，凭据与 token 不下发浏览器。
+   */
+  authApiUrl: string
+  /** 调用外部接口的 HTTP 方法：POST（默认，凭证在 JSON body）或 GET（凭证在 query）。 */
+  authApiMethod: string
+  /** 非空时附加 `Authorization: Bearer <token>` 请求头。 */
+  authApiToken: string
+  /** 需要从浏览器透传到外部接口的请求头名，如 ['authorization', 'cookie']。 */
+  authApiForwardHeaders: string[]
+  /** 外部接口调用超时（毫秒，默认 5000）。 */
+  authApiTimeoutMs: number
+  /** 响应中用户名字段路径，支持点分隔（默认 'username'）。 */
+  authApiUserField: string
+  /** 响应中管理员标记字段路径（默认 'isAdmin'）；非布尔值按 authApiAdminRoles 匹配。 */
+  authApiAdminField: string
+  /** 管理员角色候选值（默认 ['admin']）。 */
+  authApiAdminRoles: string[]
+  /**
+   * 未登录/外部校验失败时跳转的登录页地址。默认指向外部系统登录页
+   * `http://localhost:5173/databuff/`；显式设为空串时沿用内置的 '/login'。
+   */
+  loginRedirectUrl: string
+  /**
+   * Cookie 模式（嵌入场景）：不走登录表单。无本地会话时由网关把浏览器 Cookie
+   * 透传给 authApiUrl 校验，成功即签发本地 dsh_session 并放行，失败跳
+   * loginRedirectUrl。默认开启；显式设为 false 时回到登录表单校验流程。
+   */
+  authApiCookieMode: boolean
+  /** Cookie 模式下校验接口的 HTTP 方法（GET 默认，凭证只在 Cookie 中）。 */
+  authApiCheckMethod: string
 }
 
 export const Config: z<Config> = z.object({
@@ -117,4 +152,15 @@ export const Config: z<Config> = z.object({
   quietDenials: z.boolean().default(true),
   apiBridgeAuth: z.boolean().default(true),
   uiRoleGate: z.boolean().default(true),
+  authApiUrl: z.string().default(''),
+  authApiMethod: z.string().default('POST'),
+  authApiToken: z.string().default(''),
+  authApiForwardHeaders: z.array(String).default([]),
+  authApiTimeoutMs: z.natural().default(5000),
+  authApiUserField: z.string().default('username'),
+  authApiAdminField: z.string().default('isAdmin'),
+  authApiAdminRoles: z.array(String).default(['admin']),
+  loginRedirectUrl: z.string().default(''),
+  authApiCookieMode: z.boolean().default(true),
+  authApiCheckMethod: z.string().default('GET'),
 })

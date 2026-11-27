@@ -25,6 +25,11 @@ describe('renderLoginPage', () => {
     expect(html).toMatch(/JSON\.stringify\(\{\s*username/)
   })
 
+  it('redirects to a server-provided login page when external auth fails', () => {
+    expect(html).toContain('data.redirectUrl')
+    expect(html).toContain('window.location = data.redirectUrl')
+  })
+
   it('is self-contained with no external resources', () => {
     expect(html).not.toContain('src="http')
     expect(html).not.toContain('href="http')

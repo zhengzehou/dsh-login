@@ -28,6 +28,47 @@ describe('UserStore disabled accounts', () => {
   })
 })
 
+describe('UserStore external accounts', () => {
+  it('upsertExternal creates a non-local-loginable record with an audit stamp', async () => {
+    const { store } = makeStore()
+    const record = await store.upsertExternal('alice', true)
+    expect(record).toMatchObject({ username: 'alice', isAdmin: true, external: true })
+    expect(record!.lastLoginAt).toBeGreaterThan(0)
+    // 随机密码哈希：任何本地密码都校验不过。
+    expect(await store.verify('alice', 'anything')).toBeUndefined()
+    expect(await store.isEmpty()).toBe(false)
+  })
+
+  it('upsertExternal refreshes the role and audit stamp of an existing external user', async () => {
+    const { store } = makeStore()
+    await store.upsertExternal('alice', false)
+    const refreshed = await store.upsertExternal('alice', true)
+    expect(refreshed?.isAdmin).toBe(true)
+    expect((await store.list()).filter(u => u.username === 'alice')).toHaveLength(1)
+  })
+
+  it('upsertExternal never hijacks a local account password or role', async () => {
+    const { store } = makeStore()
+    await store.create('root', 'root-pw', true)
+    await store.create('alice', 'local-pw', false)
+    await store.upsertExternal('alice', true)
+    expect(await store.verify('alice', 'local-pw')).toMatchObject({ username: 'alice', isAdmin: false })
+    expect((await store.list()).find(u => u.username === 'alice')?.external).toBeUndefined()
+  })
+
+  it('upsertExternal refuses a disabled account', async () => {
+    const { store } = makeStore()
+    await store.upsertExternal('alice', false)
+    await store.setDisabled('alice', true)
+    expect(await store.upsertExternal('alice', true)).toBeUndefined()
+  })
+
+  it('upsertExternal rejects invalid usernames', async () => {
+    const { store } = makeStore()
+    await expect(store.upsertExternal('bad name', false)).rejects.toThrow(/username/i)
+  })
+})
+
 describe('UserStore', () => {
   it('starts empty', async () => {
     const { store } = makeStore()

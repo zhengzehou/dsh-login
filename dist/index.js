@@ -19,7 +19,18 @@ var Config = z.object({
   remoteWebUiPublicBaseUrl: z.string().default(""),
   quietDenials: z.boolean().default(true),
   apiBridgeAuth: z.boolean().default(true),
-  uiRoleGate: z.boolean().default(true)
+  uiRoleGate: z.boolean().default(true),
+  authApiUrl: z.string().default("http://localhost:5173/webapi/api/v1/dsh/auth/status"),
+  authApiMethod: z.string().default("POST"),
+  authApiToken: z.string().default(""),
+  authApiForwardHeaders: z.array(String).default([]),
+  authApiTimeoutMs: z.natural().default(5e3),
+  authApiUserField: z.string().default("username"),
+  authApiAdminField: z.string().default("isAdmin"),
+  authApiAdminRoles: z.array(String).default(["admin"]),
+  loginRedirectUrl: z.string().default("http://localhost:5173/databuff/"),
+  authApiCookieMode: z.boolean().default(true),
+  authApiCheckMethod: z.string().default("GET")
 });
 
 // src/session.ts
@@ -123,9 +134,9 @@ var SessionStore = class {
     try {
       const raw = readFileSync(this.filePath, "utf8");
       const parsed = JSON.parse(raw);
-      const list = Array.isArray(parsed) ? parsed : [];
+      const list2 = Array.isArray(parsed) ? parsed : [];
       const now = Date.now();
-      for (const entry of list) {
+      for (const entry of list2) {
         if (typeof entry !== "object" || entry === null) continue;
         const s = entry;
         if (typeof s.token !== "string" || typeof s.user !== "string" || typeof s.isAdmin !== "boolean") continue;
@@ -204,8 +215,43 @@ var UserStore = class {
   async verify(username, password) {
     const record = (await this.list()).find((u) => u.username === username);
     if (record === void 0) return void 0;
-    if (record.disabled === true) return void 0;
+    if (record.disabled === true || record.external === true) return void 0;
     return constantTimeEqualHex(hashPassword(password, record.salt), record.hash) ? record : void 0;
+  }
+  /**
+   * Register (or refresh) an identity returned by the external auth API so it
+   * appears in the admin account list. Existing non-external accounts are left
+   * untouched except for the audit stamp; an external account's `isAdmin` is
+   * refreshed from the API (the API is authoritative for roles). Disabled
+   * records are rejected so a locally disabled account stays out even when
+   * the external system still says yes.
+   *
+   * @returns undefined when the account is disabled; otherwise the record.
+   */
+  async upsertExternal(username, isAdmin) {
+    if (!USERNAME_PATTERN.test(username)) throw new Error("invalid username");
+    const records = await this.list();
+    const existing = records.find((u) => u.username === username);
+    if (existing !== void 0) {
+      if (existing.disabled === true) return void 0;
+      if (existing.external === true) existing.isAdmin = isAdmin;
+      existing.lastLoginAt = Date.now();
+      await this.credentials.set(this.ref, JSON.stringify(records));
+      return existing;
+    }
+    const salt = randomBytes2(16).toString("hex");
+    const record = {
+      username,
+      salt,
+      // 32 字节随机密码的哈希：任何人（包括管理员）都无法用本地密码登录。
+      hash: hashPassword(randomBytes2(32).toString("hex"), salt),
+      isAdmin,
+      external: true,
+      createdAt: Date.now(),
+      lastLoginAt: Date.now()
+    };
+    await this.credentials.set(this.ref, JSON.stringify([...records, record]));
+    return record;
   }
   /**
    * Set or clear the disabled flag for `username`. The caller (admin API)
@@ -1187,6 +1233,146 @@ function applyUiGate(html) {
   return `${html.slice(0, jsonStart)}${rebuilt}${html.slice(end)}`;
 }
 
+// src/external-auth.ts
+import { createHash } from "node:crypto";
+function originFromRequest(headers, fallbackProtocol = "http") {
+  const hostValue = headers.host;
+  const host = typeof hostValue === "string" ? hostValue : Array.isArray(hostValue) ? hostValue[0] : void 0;
+  const forwarded = headers["x-forwarded-proto"];
+  const rawProtocol = typeof forwarded === "string" ? forwarded.split(",")[0].trim() : fallbackProtocol;
+  const protocol = rawProtocol === "http" || rawProtocol === "https" ? rawProtocol : fallbackProtocol;
+  return `${protocol}://${host ?? "localhost"}`;
+}
+function resolveAuthUrl(raw, origin) {
+  try {
+    return new URL(raw);
+  } catch {
+  }
+  if (raw.startsWith("/") && origin !== void 0) {
+    try {
+      return new URL(raw, origin);
+    } catch {
+    }
+  }
+  throw new ExternalAuthError("\u5916\u90E8\u767B\u5F55\u63A5\u53E3\u5730\u5740\u65E0\u6548");
+}
+var ExternalAuthError = class extends Error {
+  status;
+  constructor(message, status) {
+    super(message);
+    this.name = "ExternalAuthError";
+    this.status = status;
+  }
+};
+var USERNAME_PATTERN2 = /^[A-Za-z0-9_-]{1,32}$/;
+function normalizeExternalUsername(raw) {
+  const value = raw.trim();
+  if (USERNAME_PATTERN2.test(value)) return value;
+  const digest = createHash("sha256").update(value).digest("hex").slice(0, 8);
+  const stem = value.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "").slice(0, 23);
+  return `${stem === "" ? "u" : stem}_${digest}`;
+}
+function readField(payload, path) {
+  if (path === "") return payload;
+  let current = payload;
+  for (const key of path.split(".")) {
+    if (current === null || typeof current !== "object") return void 0;
+    current = current[key];
+  }
+  return current;
+}
+function matchesRole(value, roles) {
+  if (typeof value === "string" || typeof value === "number") {
+    const text2 = String(value).toLowerCase();
+    return roles.some((role) => role.toLowerCase() === text2);
+  }
+  if (Array.isArray(value)) return value.some((item) => matchesRole(item, roles));
+  return false;
+}
+function isAdminFromPayload(payload, config) {
+  const direct = readField(payload, config.adminField);
+  if (typeof direct === "boolean") return direct;
+  if (direct !== void 0 && direct !== null) {
+    if (typeof direct === "string" || typeof direct === "number" || Array.isArray(direct)) {
+      return matchesRole(direct, config.adminRoles);
+    }
+  }
+  return matchesRole(readField(payload, "role"), config.adminRoles) || matchesRole(readField(payload, "roles"), config.adminRoles);
+}
+function identityFromPayload(payload, config) {
+  const rawUsername = readField(payload, config.userField);
+  if (typeof rawUsername !== "string" || rawUsername.trim() === "") {
+    throw new ExternalAuthError("\u5916\u90E8\u767B\u5F55\u63A5\u53E3\u672A\u8FD4\u56DE\u7528\u6237\u540D");
+  }
+  return {
+    username: normalizeExternalUsername(rawUsername),
+    isAdmin: isAdminFromPayload(payload, config)
+  };
+}
+async function requestIdentity(url, init, fetchImpl, config) {
+  let response;
+  try {
+    response = await fetchImpl(url.toString(), init);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ExternalAuthError(`\u5916\u90E8\u767B\u5F55\u63A5\u53E3\u4E0D\u53EF\u8FBE: ${message}`);
+  }
+  if (!response.ok) {
+    throw new ExternalAuthError(`\u5916\u90E8\u767B\u5F55\u63A5\u53E3\u8FD4\u56DE ${String(response.status)}`, response.status);
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new ExternalAuthError("\u5916\u90E8\u767B\u5F55\u63A5\u53E3\u672A\u8FD4\u56DE\u5408\u6CD5 JSON");
+  }
+  return identityFromPayload(payload, config);
+}
+async function fetchExternalIdentity(credentials, headers, config, fetchImpl = globalThis.fetch, origin) {
+  const method = config.method.toUpperCase() === "GET" ? "GET" : "POST";
+  const url = resolveAuthUrl(config.url, origin);
+  if (method === "GET") {
+    url.searchParams.set("username", credentials.username);
+    url.searchParams.set("password", credentials.password);
+  }
+  const requestHeaders = { accept: "application/json" };
+  if (method === "POST") requestHeaders["content-type"] = "application/json";
+  if (config.token !== "") requestHeaders.authorization = `Bearer ${config.token}`;
+  for (const name2 of config.forwardHeaders) {
+    if (Object.keys(requestHeaders).some((key) => key.toLowerCase() === name2.toLowerCase())) continue;
+    const value = headers[name2.toLowerCase()];
+    if (typeof value === "string") requestHeaders[name2] = value;
+    else if (Array.isArray(value)) requestHeaders[name2] = value.join(", ");
+  }
+  const init = {
+    method,
+    headers: requestHeaders,
+    signal: AbortSignal.timeout(Math.max(1, config.timeoutMs))
+  };
+  if (method === "POST") init.body = JSON.stringify({ username: credentials.username, password: credentials.password });
+  return requestIdentity(url, init, fetchImpl, config);
+}
+async function fetchExternalSession(headers, config, fetchImpl = globalThis.fetch, origin) {
+  const method = config.method.toUpperCase() === "POST" ? "POST" : "GET";
+  const url = resolveAuthUrl(config.url, origin);
+  const requestHeaders = { accept: "application/json" };
+  if (method === "POST") requestHeaders["content-type"] = "application/json";
+  if (config.token !== "") requestHeaders.authorization = `Bearer ${config.token}`;
+  for (const name2 of ["cookie", ...config.forwardHeaders]) {
+    if (Object.keys(requestHeaders).some((key) => key.toLowerCase() === name2.toLowerCase())) continue;
+    const value = headers[name2.toLowerCase()];
+    if (typeof value === "string") requestHeaders[name2] = value;
+    else if (Array.isArray(value)) requestHeaders[name2] = value.join(", ");
+  }
+  const init = {
+    method,
+    headers: requestHeaders,
+    signal: AbortSignal.timeout(Math.max(1, config.timeoutMs))
+  };
+  if (method === "POST") init.body = "{}";
+  return requestIdentity(url, init, fetchImpl, config);
+}
+
 // src/gateway.ts
 function indexRenderer(ctx, distIndex) {
   return async (peer) => {
@@ -1197,6 +1383,14 @@ function indexRenderer(ctx, distIndex) {
     const pagePeer = peer ?? { principal: { kind: "owner" } };
     return render.call(webServer, body, pagePeer);
   };
+}
+function withAdminLocalStorageFlag(html, isAdmin) {
+  const script = isAdmin ? '<script>try{localStorage.setItem("dsh_admin","zmzAdmin")}catch(e){}</script>' : '<script>try{localStorage.removeItem("dsh_admin")}catch(e){}</script>';
+  const headEnd = html.indexOf("</head>");
+  if (headEnd >= 0) return html.slice(0, headEnd) + script + html.slice(headEnd);
+  const bodyEnd = html.indexOf("</body>");
+  if (bodyEnd >= 0) return html.slice(0, bodyEnd) + script + html.slice(bodyEnd);
+  return script + html;
 }
 function createCaptureResponse() {
   const headers = {};
@@ -1258,27 +1452,54 @@ function createAuthorizeIndex(ctx) {
     return connection.authorizeIndex(req, res);
   };
 }
-function createGatewayHandler(ctx, config, store, identity) {
+function createGatewayHandler(ctx, config, store, identity, deps = {}) {
   const distRoot = dirname5(config.distIndex);
   const renderIndex = indexRenderer(ctx, config.distIndex);
   const authorizeIndex = createAuthorizeIndex(ctx);
+  const serverProtocol = ctx.webServer?.protocol === "https:" ? "https" : "http";
   return async (req, res, admitted) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.writeHead(405);
       res.end();
       return;
     }
-    const token = extractSessionToken(req.headers.cookie);
-    const session = token === void 0 ? void 0 : store.verify(token);
+    let token = extractSessionToken(req.headers.cookie);
+    let session = token === void 0 ? void 0 : store.verify(token);
+    if (session === void 0 && config.authApiCookieMode && deps.external !== void 0) {
+      try {
+        const identityFromApi = await fetchExternalSession(
+          req.headers,
+          { ...deps.external, method: config.authApiCheckMethod },
+          deps.fetchImpl,
+          originFromRequest(req.headers, serverProtocol)
+        );
+        if (deps.users !== void 0) {
+          const registered = await deps.users.upsertExternal(identityFromApi.username, identityFromApi.isAdmin).catch(() => void 0);
+          if (registered === void 0) throw new Error("external account disabled");
+        }
+        const created = store.create(identityFromApi.username, identityFromApi.isAdmin);
+        if (deps.autoTrust === true && deps.hosts !== void 0) {
+          const host = req.headers.host;
+          if (typeof host === "string" && host !== "") deps.hosts.learn(host);
+        }
+        res.setHeader("Set-Cookie", buildCookieHeader(created.token, config.sessionTtl));
+        token = created.token;
+        session = created;
+      } catch {
+      }
+    }
     if (session === void 0) {
-      res.writeHead(302, { Location: "/login" });
+      const configured = config.loginRedirectUrl;
+      const location = configured === void 0 || configured === "" ? "/login" : configured;
+      res.writeHead(302, { Location: location });
       res.end();
       return;
     }
     store.cleanup();
     const rawPath = new URL(req.url ?? "/", "http://x").pathname;
     const pagePeer = admitted ?? (token === void 0 ? void 0 : identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin }));
-    const render = config.uiRoleGate && !session.isAdmin ? async () => applyUiGate(await renderIndex(pagePeer)) : async () => renderIndex(pagePeer);
+    const baseRender = config.uiRoleGate && !session.isAdmin ? async () => applyUiGate(await renderIndex(pagePeer)) : async () => renderIndex(pagePeer);
+    const render = async () => withAdminLocalStorageFlag(await baseRender(), session.isAdmin);
     await serveStatic(
       decodeURIComponent(rawPath),
       res,
@@ -1472,9 +1693,9 @@ function ownedSessionClosure(username, items, ownership) {
   const byParent = /* @__PURE__ */ new Map();
   for (const item of items) {
     if (item.parentSessionId === void 0) continue;
-    const list = byParent.get(item.parentSessionId);
-    if (list === void 0) byParent.set(item.parentSessionId, [item.sessionId]);
-    else list.push(item.sessionId);
+    const list2 = byParent.get(item.parentSessionId);
+    if (list2 === void 0) byParent.set(item.parentSessionId, [item.sessionId]);
+    else list2.push(item.sessionId);
   }
   let grew = true;
   while (grew) {
@@ -2351,18 +2572,45 @@ function createLoginHandler(deps) {
       sendJson(res, 400, { error: "bad request" });
       return;
     }
-    if (await deps.users.isEmpty()) {
-      sendJson(res, 500, { error: "no users configured" });
-      return;
+    let username;
+    let isAdmin;
+    if (deps.external !== void 0) {
+      try {
+        const identity = await fetchExternalIdentity(
+          creds,
+          req.headers,
+          deps.external,
+          deps.fetchImpl,
+          originFromRequest(req.headers)
+        );
+        const registered = await deps.users.upsertExternal(identity.username, identity.isAdmin).catch(() => void 0);
+        if (registered === void 0) throw new Error("external account disabled");
+        username = identity.username;
+        isAdmin = identity.isAdmin;
+      } catch {
+        const body = { error: "external authentication failed" };
+        if (deps.loginRedirectUrl !== void 0 && deps.loginRedirectUrl !== "") {
+          body.redirectUrl = deps.loginRedirectUrl;
+        }
+        sendJson(res, 401, body);
+        return;
+      }
+    } else {
+      if (await deps.users.isEmpty()) {
+        sendJson(res, 500, { error: "no users configured" });
+        return;
+      }
+      const record = await deps.users.verify(creds.username, creds.password);
+      if (record === void 0) {
+        sendJson(res, 401, { error: "invalid credentials" });
+        return;
+      }
+      username = record.username;
+      isAdmin = record.isAdmin;
+      await deps.users.touchLastLogin(username).catch(() => {
+      });
     }
-    const record = await deps.users.verify(creds.username, creds.password);
-    if (record === void 0) {
-      sendJson(res, 401, { error: "invalid credentials" });
-      return;
-    }
-    await deps.users.touchLastLogin(record.username).catch(() => {
-    });
-    const session = deps.store.create(record.username, record.isAdmin);
+    const session = deps.store.create(username, isAdmin);
     if (deps.autoTrust === true && deps.hosts !== void 0) learnRequestHost(req, deps.hosts);
     res.setHeader("Set-Cookie", buildCookieHeader(session.token, deps.sessionTtl));
     sendJson(res, 200, { ok: true });
@@ -2388,6 +2636,10 @@ function createLogoutRedirectHandler(store) {
 }
 function createSetupHandler(deps) {
   return async (req, res) => {
+    if (deps.external !== void 0) {
+      sendJson(res, 403, { error: "setup disabled in external auth mode" });
+      return;
+    }
     if (!await deps.users.isEmpty()) {
       sendJson(res, 403, { error: "users already exist" });
       return;
@@ -2474,6 +2726,7 @@ function createAdminRoutes(deps) {
           isAdmin: record.isAdmin,
           lastLoginAt: record.lastLoginAt ?? null,
           disabled: record.disabled === true,
+          external: record.external === true,
           onlineSessions: online.get(record.username) ?? 0
         }))
       });
@@ -3127,8 +3380,14 @@ function renderLoginPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: username.value, password: password.value }),
         });
+        var data = null;
+        try { data = await res.json(); } catch (err) { data = null; }
         if (res.ok) {
           window.location = '/';
+        } else if (data && data.redirectUrl) {
+          // \u5916\u90E8\u8EAB\u4EFD\u6A21\u5F0F\u4E0B\u63A5\u53E3\u5931\u8D25\u65F6\u540E\u7AEF\u7ED9\u51FA\u767B\u5F55\u9875\u5730\u5740\uFF0C\u7531\u6D4F\u89C8\u5668\u5B8C\u6210\u8DF3\u8F6C\u3002
+          // \u4E0D\u7528 302 \u76F4\u63A5\u54CD\u5E94 fetch\uFF1Afetch \u4F1A\u81EA\u52A8\u8DDF\u968F\u5E76\u628A POST \u6539\u6210 GET\u3002
+          window.location = data.redirectUrl;
         } else if (res.status === 401) {
           error.textContent = '\u7528\u6237\u540D\u6216\u5BC6\u7801\u9519\u8BEF';
           password.value = '';
@@ -3289,6 +3548,60 @@ function provideWebRuntime(ctx, trustedHosts) {
   return runtime;
 }
 
+// src/env-config.ts
+var ENV_KEYS = {
+  authApiUrl: "DSH_LOGIN_AUTH_API_URL",
+  authApiMethod: "DSH_LOGIN_AUTH_API_METHOD",
+  authApiToken: "DSH_LOGIN_AUTH_API_TOKEN",
+  authApiForwardHeaders: "DSH_LOGIN_AUTH_API_FORWARD_HEADERS",
+  authApiTimeoutMs: "DSH_LOGIN_AUTH_API_TIMEOUT_MS",
+  authApiUserField: "DSH_LOGIN_AUTH_API_USER_FIELD",
+  authApiAdminField: "DSH_LOGIN_AUTH_API_ADMIN_FIELD",
+  authApiAdminRoles: "DSH_LOGIN_AUTH_API_ADMIN_ROLES",
+  authApiCookieMode: "DSH_LOGIN_AUTH_API_COOKIE_MODE",
+  authApiCheckMethod: "DSH_LOGIN_AUTH_API_CHECK_METHOD",
+  loginRedirectUrl: "DSH_LOGIN_LOGIN_REDIRECT_URL"
+};
+function text(env, key, trim = false) {
+  const value = env[key];
+  if (value === void 0) return void 0;
+  return trim ? value.trim() : value;
+}
+function list(env, key, fallback) {
+  const value = text(env, key);
+  if (value === void 0) return [...fallback];
+  return value.split(",").map((item) => item.trim()).filter((item) => item !== "");
+}
+function positiveInt(env, key, fallback) {
+  const value = text(env, key, true);
+  if (value === void 0) return fallback;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+function bool(env, key, fallback) {
+  const value = text(env, key, true)?.toLowerCase();
+  if (value === void 0) return fallback;
+  if (value === "1" || value === "true" || value === "yes" || value === "on") return true;
+  if (value === "0" || value === "false" || value === "no" || value === "off") return false;
+  return fallback;
+}
+function applyEnvOverrides(config, env = process.env) {
+  return {
+    ...config,
+    authApiUrl: text(env, ENV_KEYS.authApiUrl, true) ?? config.authApiUrl,
+    authApiMethod: text(env, ENV_KEYS.authApiMethod, true) ?? config.authApiMethod,
+    authApiToken: text(env, ENV_KEYS.authApiToken) ?? config.authApiToken,
+    authApiForwardHeaders: list(env, ENV_KEYS.authApiForwardHeaders, config.authApiForwardHeaders),
+    authApiTimeoutMs: positiveInt(env, ENV_KEYS.authApiTimeoutMs, config.authApiTimeoutMs),
+    authApiUserField: text(env, ENV_KEYS.authApiUserField, true) ?? config.authApiUserField,
+    authApiAdminField: text(env, ENV_KEYS.authApiAdminField, true) ?? config.authApiAdminField,
+    authApiAdminRoles: list(env, ENV_KEYS.authApiAdminRoles, config.authApiAdminRoles),
+    authApiCookieMode: bool(env, ENV_KEYS.authApiCookieMode, config.authApiCookieMode),
+    authApiCheckMethod: text(env, ENV_KEYS.authApiCheckMethod, true) ?? config.authApiCheckMethod,
+    loginRedirectUrl: text(env, ENV_KEYS.loginRedirectUrl, true) ?? config.loginRedirectUrl
+  };
+}
+
 // src/glue.ts
 var DSH_LOGIN_OWNERSHIP_SERVICE = "dshLoginOwnership";
 function createDshLoginIsolation(deps) {
@@ -3342,7 +3655,8 @@ function registerGatewayFallback(webServer, handler, store, identity) {
     }
   });
 }
-function apply(ctx, config) {
+function apply(ctx, rawConfig) {
+  const config = applyEnvOverrides(rawConfig);
   if (!config.enabled) return;
   const dataDir = config.dataDir === "" ? join4(resolveDshHome(), ".dsh-login") : config.dataDir;
   const store = new SessionStore(config.sessionTtl, join4(dataDir, "sessions.json"));
@@ -3357,7 +3671,25 @@ function apply(ctx, config) {
   });
   const distIndex = config.distIndex === "" ? resolveDistIndex() : config.distIndex;
   const gatewayConfig = { ...config, distIndex };
-  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts };
+  const externalAuth = config.authApiUrl === "" ? void 0 : {
+    url: config.authApiUrl,
+    method: config.authApiMethod,
+    token: config.authApiToken,
+    forwardHeaders: config.authApiForwardHeaders,
+    timeoutMs: config.authApiTimeoutMs,
+    userField: config.authApiUserField,
+    adminField: config.authApiAdminField,
+    adminRoles: config.authApiAdminRoles
+  };
+  const loginDeps = {
+    users,
+    store,
+    sessionTtl: config.sessionTtl,
+    hosts,
+    autoTrust: config.autoTrustHosts,
+    external: externalAuth,
+    loginRedirectUrl: config.loginRedirectUrl
+  };
   const runtime = config.takeOverWebRuntime ? provideWebRuntime(ctx, config.trustedHosts) : void 0;
   const workspaceRoot = config.workspaceRoot === "" ? join4(resolveDshHome(), "workspaces") : config.workspaceRoot;
   const provisioner = new DefaultWorkspaceProvisioner({
@@ -3377,13 +3709,18 @@ function apply(ctx, config) {
     // rc.5 lines ignore the field.
     auth: "anonymous",
     handler: async (_req, res) => {
-      const html = await users.isEmpty() ? renderSetupPage() : renderLoginPage();
+      const html = externalAuth === void 0 && await users.isEmpty() ? renderSetupPage() : renderLoginPage();
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(html);
     }
   };
   const identity = createWebIdentity(ctx, store);
-  const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity);
+  const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity, {
+    external: externalAuth,
+    hosts,
+    autoTrust: config.autoTrustHosts,
+    users
+  });
   ctx.effect(() => ctx.webServer.register(loginPageRoute), "dsh-login: /login");
   ctx.effect(() => ctx.webServer.register({
     kind: "exact",

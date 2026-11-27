@@ -137,6 +137,13 @@ browser calls; the dispatch seam is the effective hook.
   peer)` with the admitted peer (PR #12: DSH 0.2.2 index-inject listeners read
   `peer.principal`; the owner snapshot is just `{type:'baseline',owner:true}` —
   roles stay plugin-gated). Falls back to `applyIndexTaps` on old DSH.
+- `GatewayExternalDeps`: Cookie 模式依赖（`external` / `hosts` / `autoTrust` /
+  `fetchImpl`）。`authApiCookieMode` 开启且无本地会话时先跑
+  `fetchExternalSession()`，成功即 `store.create` + `Set-Cookie` 后继续服务，
+  失败才走 302。
+- `withAdminLocalStorageFlag(html, isAdmin)`：在渲染后的 index 的 `</head>`
+  前注入脚本，管理员写 `localStorage.dsh_admin="zmzAdmin"`，普通用户删该项；
+  由 `GatewayHandler` 在 UI gate 之后按 `session.isAdmin` 调用。
 
 ## src/root-route.ts (0.3.20)
 - `isRootRequest(request)` + `createRootRouteListener(gateway)`. Since DSH
@@ -147,9 +154,34 @@ browser calls; the dispatch seam is the effective hook.
   `302 /login` or the peer-rendered index. `/?token=…` stays with the native
   `authentication-token` listener. Spec: `tests/root-route.spec.ts`.
 
+## src/external-auth.ts (option A)
+- 服务端外部登录接口适配：`fetchExternalIdentity()` 以 POST(JSON body) 或
+  GET(query) 调用 `authApiUrl`，支持 Bearer token、透传请求头、超时；
+  `readField()`（点路径）、`isAdminFromPayload()`（布尔或角色匹配）、
+  `normalizeExternalUsername()`（邮箱/中文名 → `[A-Za-z0-9_-]{1,32}` 加哈希后缀）。
+  失败抛 `ExternalAuthError`，调用方 fail-closed，不降级本地密码校验。
+- `fetchExternalSession()`：Cookie 模式（嵌入场景）用。只透传浏览器 `cookie`
+  头（外加 `forwardHeaders`），不带账密调用 `authApiUrl`（方法由
+  `authApiCheckMethod` 决定），响应走同一套 `readField` / `isAdminFromPayload`
+  归一化；网关据此签发本地会话或跳转登录页。
+- `originFromRequest()` / `resolveAuthUrl()`：把默认相对路径
+  `/webapi/api/v1/dsh/auth/status` 按请求 Host + 协议（优先
+  `x-forwarded-proto`）解析成绝对 URL；网关和登录处理器都会传入 origin。
+
+## src/env-config.ts
+- `applyEnvOverrides(config, env = process.env)`：插件 `apply()` 入口调用，返回
+  覆盖后的配置副本。`ENV_KEYS` 列出 11 个 `DSH_LOGIN_*` 变量，覆盖外部登录
+  全部字段；逗号列表、正整数、布尔（`true/false|1/0|yes/no|on/off`）有解析，
+  非法值回退配置值，显式空串覆盖为空（如空 URL 关闭外部模式）。环境变量
+  优先级高于 cordis.yml，改后重启 DSH 生效。
+
 ## src/login-api.ts
-- POST `/api/auth/login`: JSON `{username,password}` vs UserStore → session
-  cookie (401 invalid; 500 while no users exist). POST `/api/auth/logout`:
+- POST `/api/auth/login`: JSON `{username,password}`。默认 vs UserStore；
+  `LoginDeps.external` 非空时改走 `src/external-auth.ts`，失败回 401 +
+  `redirectUrl`（前端跳转），成功仍由 SessionStore 下发同一套 cookie；成功后
+  `users.upsertExternal()` 把身份登记进账号列表（external 标记、随机不可知密码，
+  禁用的账号拒绝放行），在线状态复用 SessionStore.onlineCounts()。
+  POST `/api/auth/logout`:
   revoke + clear cookie. POST `/api/auth/setup`: only while `users.isEmpty()`
   (else 403); creates the forced-admin account and logs it in.
 

@@ -11,7 +11,9 @@ import HttpServer from '@deepseek-ai/dsh-host-webserver'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { MemoryCredentials } from './memory-credentials.ts'
 import { SessionStore } from '../src/session.ts'
-import { createGatewayHandler } from '../src/gateway.ts'
+import { UserStore } from '../src/users.ts'
+import { createGatewayHandler, withAdminLocalStorageFlag } from '../src/gateway.ts'
+import type { FetchLike, ExternalAuthConfig } from '../src/external-auth.ts'
 import type { Config } from '../src/config.ts'
 
 let root: string | undefined
@@ -61,6 +63,28 @@ const config: Config = {
   distIndex: '/nonexistent/index.html',
   sessionTtl: 3600,
   enabled: true,
+  authApiUrl: '',
+  authApiMethod: 'POST',
+  authApiToken: '',
+  authApiForwardHeaders: [],
+  authApiTimeoutMs: 5000,
+  authApiUserField: 'username',
+  authApiAdminField: 'isAdmin',
+  authApiAdminRoles: ['admin'],
+  loginRedirectUrl: '',
+  authApiCookieMode: false,
+  authApiCheckMethod: 'GET',
+}
+
+const externalConfig: ExternalAuthConfig = {
+  url: 'https://id.example.com/api/check-login',
+  method: 'GET',
+  token: '',
+  forwardHeaders: [],
+  timeoutMs: 1000,
+  userField: 'username',
+  adminField: 'role',
+  adminRoles: ['admin'],
 }
 
 describe('gateway handler', () => {
@@ -72,6 +96,16 @@ describe('gateway handler', () => {
     const res = await request(port, '/')
     expect(res.status).toBe(302)
     expect(res.headers.get('location')).toBe('/login')
+  })
+
+  it('redirects unauthenticated requests to the configured login page', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const store = new SessionStore(3600)
+    const handler = createGatewayHandler(ctx, { ...config, loginRedirectUrl: 'https://sso.example.com/login' }, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/')
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe('https://sso.example.com/login')
   })
 
   it('serves static files when authenticated', { timeout: 60_000 }, async () => {
@@ -210,6 +244,131 @@ describe('gateway handler', () => {
       expect(res.body).toContain('"kind":"owner"')
     }
     expect(principals).toEqual([{ kind: 'owner' }, { kind: 'owner' }])
+  })
+
+  it('establishes a local session from the external cookie check', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    let sentCookie: string | null = null
+    const fetchImpl: FetchLike = async (_url, init) => {
+      sentCookie = new Headers(init.headers).get('cookie')
+      return new Response(JSON.stringify({ username: 'alice', role: 'admin' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    const cfg = { ...config, distIndex, authApiCookieMode: true }
+    const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: 'sso=abc' } })
+    expect(res.status).toBe(200)
+    expect(res.body).toContain('shell')
+    expect(sentCookie).toBe('sso=abc')
+    const setCookie = res.headers.get('set-cookie') ?? ''
+    expect(setCookie).toContain('dsh_session=')
+    const token = setCookie.split(';')[0].split('=')[1]
+    expect(store.verify(token)).toMatchObject({ user: 'alice', isAdmin: true })
+  })
+
+  it('registers the external identity in the account list with an online count', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    await ctx.plugin(MemoryCredentials)
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    await writeFile(join(dist, 'index.html'), '<html><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const users = new UserStore(ctx.credentials as never, credentialRef('DSH_LOGIN_PASSWORD_USERS'))
+    const fetchImpl: FetchLike = async () => new Response(JSON.stringify({ username: 'alice', role: 'admin' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+    const handler = createGatewayHandler(ctx, { ...config, distIndex: join(dist, 'index.html'), authApiCookieMode: true }, store, undefined, {
+      external: externalConfig, fetchImpl, users,
+    })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: 'sso=abc' } })
+    expect(res.status).toBe(200)
+    expect(await users.list()).toEqual([expect.objectContaining({ username: 'alice', isAdmin: true, external: true })])
+    expect(store.onlineCounts().get('alice')).toBe(1)
+  })
+
+  it('resolves the default relative auth path against the request host', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    let seenUrl = ''
+    const fetchImpl: FetchLike = async (url) => {
+      seenUrl = url
+      return new Response(JSON.stringify({ username: 'alice', isAdmin: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    const handler = createGatewayHandler(ctx, { ...config, distIndex, authApiCookieMode: true }, store, undefined, {
+      external: { ...externalConfig, url: '/webapi/api/v1/dsh/auth/status' },
+      fetchImpl,
+    })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: 'sso=abc' } })
+    expect(res.status).toBe(200)
+    expect(seenUrl).toBe(`http://127.0.0.1:${String(port)}/webapi/api/v1/dsh/auth/status`)
+  })
+
+  it('redirects to the configured login page when the cookie check says not logged in', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const store = new SessionStore(3600)
+    const fetchImpl: FetchLike = async () => new Response(JSON.stringify({ loggedIn: false }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+    const cfg = { ...config, authApiCookieMode: true, loginRedirectUrl: 'https://sso.example.com/login' }
+    const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: 'sso=expired' } })
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe('https://sso.example.com/login')
+    expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
+  it.each([true, false])('syncs the dsh_admin localStorage flag from the session role (isAdmin=%s)', async (isAdmin) => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', isAdmin)
+    const handler = createGatewayHandler(ctx, { ...config, distIndex }, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.status).toBe(200)
+    expect(res.body).toContain(isAdmin
+      ? '<script>try{localStorage.setItem("dsh_admin","zmzAdmin")}catch(e){}</script>'
+      : '<script>try{localStorage.removeItem("dsh_admin")}catch(e){}</script>')
+  })
+})
+
+describe('withAdminLocalStorageFlag', () => {
+  it('injects the admin marker before </head>', () => {
+    expect(withAdminLocalStorageFlag('<html><head><meta></head><body>x</body></html>', true))
+      .toBe('<html><head><meta><script>try{localStorage.setItem("dsh_admin","zmzAdmin")}catch(e){}</script></head><body>x</body></html>')
+  })
+
+  it('clears a stale marker for ordinary users', () => {
+    const html = withAdminLocalStorageFlag('<html><body>x</body></html>', false)
+    expect(html).toContain('localStorage.removeItem("dsh_admin")')
+    expect(html.indexOf('<script')).toBeLessThan(html.indexOf('</body>'))
+  })
+
+  it('prefixes a fragment without head or body', () => {
+    expect(withAdminLocalStorageFlag('shell', true).startsWith('<script>')).toBe(true)
   })
 })
 

@@ -14,6 +14,8 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { SessionStore } from './session.ts'
 import type { UserStore } from './users.ts'
 import type { TrustedHosts } from './hosts.ts'
+import type { ExternalAuthConfig, FetchLike } from './external-auth.ts'
+import { fetchExternalIdentity, originFromRequest } from './external-auth.ts'
 import { readBody, sendJson } from './http-json.ts'
 import { buildCookieHeader, buildClearCookieHeader, extractSessionToken } from './auth.ts'
 
@@ -24,9 +26,18 @@ export interface LoginDeps {
   /** Session lifetime in seconds; stamped onto the Set-Cookie Max-Age. */
   sessionTtl: number
   /** TrustedHosts registry; a successful login/setup auto-learns the Host. Optional for back-compat; learning is skipped when absent. */
-  hosts?: TrustedHosts
+  hosts?: TrustedHosts | undefined
   /** Whether auto-learning a successful login's Host is enabled (config.autoTrustHosts). */
-  autoTrust?: boolean
+  autoTrust?: boolean | undefined
+  /**
+   * 外部登录接口配置（方案 A）。非空时不再用 UserStore 校验密码，而是服务端
+   * 调用该接口取回身份；为空时保持原来的本地多用户流程。
+   */
+  external?: ExternalAuthConfig | undefined
+  /** 校验失败时回给前端的登录页地址；前端据此跳转。 */
+  loginRedirectUrl?: string | undefined
+  /** 测试注入的 fetch 实现；生产不设置。 */
+  fetchImpl?: FetchLike | undefined
 }
 
 /** Parse and validate a `{username, password}` JSON body; null on bad input. */
@@ -54,9 +65,12 @@ function learnRequestHost(req: IncomingMessage, hosts: TrustedHosts): void {
 }
 
 /**
- * Create the POST /api/auth/login handler. Verifies `{username, password}`
- * against the UserStore and, on match, creates a session and sets the
- * cookie. 401 on invalid credentials; 500 while no user exists (setup mode).
+ * Create the POST /api/auth/login handler.
+ *
+ * 本地模式（默认）：`{username, password}` 与 UserStore 的 scrypt 哈希比对。
+ * 外部模式（配置了 authApiUrl）：服务端调用外部接口取回 `{username,isAdmin}`；
+ * 接口不可达、状态码非 2xx、响应缺少用户名一律 401，并在配置跳转地址时把
+ * `redirectUrl` 一并返回给前端。两种模式成功后都走同一套会话下发逻辑。
  */
 export function createLoginHandler(deps: LoginDeps): WebRoute['handler'] {
   return async (req: IncomingMessage, res: ServerResponse) => {
@@ -65,19 +79,49 @@ export function createLoginHandler(deps: LoginDeps): WebRoute['handler'] {
       sendJson(res, 400, { error: 'bad request' })
       return
     }
-    if (await deps.users.isEmpty()) {
-      sendJson(res, 500, { error: 'no users configured' })
-      return
+
+    let username: string
+    let isAdmin: boolean
+    if (deps.external !== undefined) {
+      try {
+        const identity = await fetchExternalIdentity(
+          creds,
+          req.headers as Record<string, string | string[] | undefined>,
+          deps.external,
+          deps.fetchImpl,
+          originFromRequest(req.headers as Record<string, string | string[] | undefined>),
+        )
+        // 外部身份自动登记到账号列表；禁用账号依旧 fail-closed。
+        const registered = await deps.users.upsertExternal(identity.username, identity.isAdmin).catch(() => undefined)
+        if (registered === undefined) throw new Error('external account disabled')
+        username = identity.username
+        isAdmin = identity.isAdmin
+      } catch {
+        const body: { error: string; redirectUrl?: string } = { error: 'external authentication failed' }
+        if (deps.loginRedirectUrl !== undefined && deps.loginRedirectUrl !== '') {
+          body.redirectUrl = deps.loginRedirectUrl
+        }
+        sendJson(res, 401, body)
+        return
+      }
+    } else {
+      if (await deps.users.isEmpty()) {
+        sendJson(res, 500, { error: 'no users configured' })
+        return
+      }
+      const record = await deps.users.verify(creds.username, creds.password)
+      if (record === undefined) {
+        sendJson(res, 401, { error: 'invalid credentials' })
+        return
+      }
+      username = record.username
+      isAdmin = record.isAdmin
+      // Best-effort audit stamp (shown in 设置-用户管理): never fail a
+      // verified login over it. External identities have no local record.
+      await deps.users.touchLastLogin(username).catch(() => {})
     }
-    const record = await deps.users.verify(creds.username, creds.password)
-    if (record === undefined) {
-      sendJson(res, 401, { error: 'invalid credentials' })
-      return
-    }
-    // Best-effort audit stamp (shown in 设置-用户管理): never fail a
-    // verified login over it.
-    await deps.users.touchLastLogin(record.username).catch(() => {})
-    const session = deps.store.create(record.username, record.isAdmin)
+
+    const session = deps.store.create(username, isAdmin)
     if (deps.autoTrust === true && deps.hosts !== undefined) learnRequestHost(req, deps.hosts)
     res.setHeader('Set-Cookie', buildCookieHeader(session.token, deps.sessionTtl))
     sendJson(res, 200, { ok: true })
@@ -120,6 +164,12 @@ export function createLogoutRedirectHandler(store: SessionStore): WebRoute['hand
  */
 export function createSetupHandler(deps: LoginDeps): WebRoute['handler'] {
   return async (req: IncomingMessage, res: ServerResponse) => {
+    // 外部模式下账号由外部系统管理，首次初始化入口必须关闭，否则任何人都能
+    // 借空用户库创建一个本地管理员。
+    if (deps.external !== undefined) {
+      sendJson(res, 403, { error: 'setup disabled in external auth mode' })
+      return
+    }
     // Security gate: only allow setup while the user store is empty.
     if (!(await deps.users.isEmpty())) {
       sendJson(res, 403, { error: 'users already exist' })

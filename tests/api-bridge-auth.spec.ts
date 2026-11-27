@@ -431,6 +431,7 @@ async function loadComposition(apiBridgeAuth: boolean): Promise<{ port: number }
     "  name: '@islibaodong/dsh-login'",
     '  config:',
     '    password: DSH_LOGIN_PASSWORD',
+    "    authApiUrl: ''",
     `    distIndex: '${distIndex}'`,
     `    dataDir: '${dataDir}'`,
     '    sessionTtl: 3600',

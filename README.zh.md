@@ -114,13 +114,69 @@ DSH ≥ 0.1.5-alpha.1 下 dsh-login **不再接管 `/api` 通道**：`cordis.pat
 npm run build:client   # node scripts/build-client.mjs
 ```
 
+## 外部登录信息接口（方案 A）
+
+`authApiUrl` 非空时，`POST /api/auth/login` 不再比对本地 scrypt 账号，而是由**服务端**调用该接口取回 `{ username, isAdmin }`，成功后照常创建本地 `dsh_session` 会话；接口不可达、返回非 2xx 或响应缺少用户名时返回 `401 { error: 'external authentication failed', redirectUrl }`，登录页据此跳转，未登录的页面请求也由网关 302 到该地址。`authApiUrl` 为空时行为与原来完全一致，可随时回滚。
+
+```yaml
+authApiUrl: '/webapi/api/v1/dsh/auth/status'  # 默认同站路径；空 = 本地用户库校验
+authApiMethod: 'POST'                                 # POST（JSON body）或 GET（query）
+authApiToken: ''                                      # 非空时附加 Authorization: Bearer <token>
+authApiForwardHeaders: []                             # 透传浏览器头，如 ['authorization']
+authApiTimeoutMs: 5000
+authApiUserField: 'username'                          # 支持点路径，如 data.user.name
+authApiAdminField: 'isAdmin'                          # 布尔直接采用，否则按 adminRoles 匹配
+authApiAdminRoles: ['admin']
+loginRedirectUrl: 'http://localhost:5173/databuff/'     # 默认外部登录页；空 = 内置 /login
+authApiCookieMode: true                                # 默认开启：嵌入 Cookie 模式，不走登录表单；false = 表单模式
+authApiCheckMethod: 'GET'                              # Cookie 模式的校验方法（GET/POST）
+```
+
+### 环境变量覆盖（不用改 cordis.yml）
+
+`src/env-config.ts` 在插件启动时用 `DSH_LOGIN_*` 环境变量覆盖上面的配置，**优先级高于 cordis.yml**。改完只需重启 DSH，不用重新构建插件。变量显式设为空串表示"覆盖为空"——例如 `DSH_LOGIN_AUTH_API_URL=''` 会关掉外部模式、回到本地用户库校验。
+
+| 环境变量 | 对应配置 | 说明 |
+|---|---|---|
+| `DSH_LOGIN_AUTH_API_URL` | `authApiUrl` | 默认 `/webapi/api/v1/dsh/auth/status`；相对路径按请求 Host 解析；空串 = 本地校验 |
+| `DSH_LOGIN_AUTH_API_METHOD` | `authApiMethod` | 表单模式方法（POST/GET） |
+| `DSH_LOGIN_AUTH_API_TOKEN` | `authApiToken` | Bearer token，原样使用不 trim |
+| `DSH_LOGIN_AUTH_API_FORWARD_HEADERS` | `authApiForwardHeaders` | 逗号分隔；空串 = 清空 |
+| `DSH_LOGIN_AUTH_API_TIMEOUT_MS` | `authApiTimeoutMs` | 正整数；非法值忽略并保留配置值 |
+| `DSH_LOGIN_AUTH_API_USER_FIELD` | `authApiUserField` | 用户名字段路径 |
+| `DSH_LOGIN_AUTH_API_ADMIN_FIELD` | `authApiAdminField` | 管理员字段路径 |
+| `DSH_LOGIN_AUTH_API_ADMIN_ROLES` | `authApiAdminRoles` | 逗号分隔；空串 = 清空 |
+| `DSH_LOGIN_AUTH_API_COOKIE_MODE` | `authApiCookieMode` | 默认 `true`；`true/false`、`1/0`、`yes/no`、`on/off` |
+| `DSH_LOGIN_AUTH_API_CHECK_METHOD` | `authApiCheckMethod` | Cookie 模式方法（GET/POST） |
+| `DSH_LOGIN_LOGIN_REDIRECT_URL` | `loginRedirectUrl` | 失败跳转地址，默认 `http://localhost:5173/databuff/`；空串 = 内置 `/login` |
+
+### Cookie 模式（外部系统嵌入，不走登录界面）
+
+`authApiCookieMode` 默认开启。开启时，网关发现请求没有本地 `dsh_session`，就把**浏览器的 Cookie 头透传**给 `authApiUrl`（方法取 `authApiCheckMethod`，默认 GET），由你的接口判断当前访客是否已登录。响应格式与表单模式相同：2xx + JSON，至少包含用户名字段（默认 `username`，支持点路径），管理员字段按 `authApiAdminField` / `authApiAdminRoles` 判定。
+
+校验成功：立即创建本地会话、在页面响应上写入 `dsh_session` Cookie 并正常提供页面；后续请求只看本地会话，**不再调用外部接口**。同时把该身份**自动登记到账号列表**（标记为「外部」、用不可知的随机密码哈希、无法走本地密码登录），管理面板的在线状态由本地会话数实时统计。校验失败、接口不可达、非 2xx 或缺少用户名：302 到 `loginRedirectUrl`，不下发 Cookie。
+
+浏览器标记：页面渲染时，网关按本地会话的 `isAdmin` 在 `</head>` 前注入同步脚本——管理员写入 `localStorage.dsh_admin = "zmzAdmin"`，普通用户执行 `removeItem("dsh_admin")` 清除旧值。该标记只供前端识别角色，真正的权限判定始终以服务端会话为准。
+
+注意：`cookie` 头在 Cookie 模式下总是透传，`authApiForwardHeaders` 可追加其他头（如 SSO token）。若 DSH 与外部系统不在同一域，必须保证该 Cookie 会随 DSH 页面请求到达 DSH 服务端（同父域或同域反向代理），否则接口拿不到它。
+
+约定与注意：
+
+- `authApiUrl` 默认已是同站路径 `/webapi/api/v1/dsh/auth/status`、`authApiCookieMode` 默认 `true`，即**默认启用外部接口 + Cookie 模式**。若你的部署没有这个端点，必须显式设置 `DSH_LOGIN_AUTH_API_URL`，或把它设为空串回到本地用户库校验；要走内置登录表单则设 `DSH_LOGIN_AUTH_API_COOKIE_MODE=false`。
+- 接口只在服务端调用，`authApiToken` 与浏览器凭证不会下发到客户端；期望响应形如 `{"username":"alice","isAdmin":true}`，管理员也可由 `role` / `roles` 字段表达（值命中 `authApiAdminRoles` 即为管理员）。
+- 外部用户名会被规范成 `[A-Za-z0-9_-]{1,32}`（邮箱等非安全名附 8 位 sha256 后缀），因为所有权索引与默认工作区目录都拿它当键。
+- 外部模式下首次初始化 `/api/auth/setup` 返回 403，账号由外部系统管理。校验通过的用户会自动出现在「设置 → 用户管理」列表中，带「外部」标记和最后登录时间；在线状态按有效 `dsh_session` 数实时统计（离线/在线 ×n）。同名本地账号不会被劫持（密码与角色保持原样）。
+- 外部账号在面板中「禁用」后会立即失效：本地会话被吊销，后续校验也会被拒（fail-closed）。删除同理。但已发放的会话到期前若未走校验仍有效；需要即时吊销请禁用/删除用户或缩短 `sessionTtl`。
+- `loginRedirectUrl` 默认 `http://localhost:5173/databuff/`（外部系统登录页）。这台机器之外的访客打开时会跳到**他自己机器上**的 localhost:5173，生产部署务必用环境变量 `DSH_LOGIN_LOGIN_REDIRECT_URL` 改成真实域名/地址。
+- 若 `loginRedirectUrl` 在另一个域，注意 `dsh_session` 的 `SameSite=Strict` 会让跨域跳回后的首个请求不带 Cookie；建议同域部署或加同域回跳中转页。不要把 `loginRedirectUrl` 指回 `/login` 本身，否则会形成重定向环。
+
 ## 安全说明
 
 ### 网关保护范围
 
 | 资产 | 保护方式 |
 |------|----------|
-| 页面导航 (`/`) | 未认证时 302 重定向到 `/login` |
+| 页面导航 (`/`) | 未认证时 302 重定向到 `loginRedirectUrl`（默认 `http://localhost:5173/databuff/`；设为空串则为 `/login`） |
 | 静态资源 (`/assets/*.js`、`.css` 等) | 同样的网关检查 |
 | SPA 路由 (`/conversations`、`/settings` 等) | 同样的网关检查 |
 

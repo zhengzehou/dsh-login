@@ -41,6 +41,39 @@ switch card inside the settings 用户管理 panel (un)registers both live.
 served verbatim (no injected widgets — logout lives in the settings panel);
 other methods 405.
 
+## External login info API (option A)
+`authApiUrl` defaults to the same-site path `/webapi/api/v1/dsh/auth/status`;
+relative paths are resolved by `resolveAuthUrl(raw, origin)` against the
+request origin (`originFromRequest`, honouring `x-forwarded-proto`). An empty
+string restores local verification.
+When `config.authApiUrl` is non-empty, `POST /api/auth/login` calls that
+endpoint server-side (`src/external-auth.ts`) instead of `UserStore.verify`.
+Failure → `401 {error:'external authentication failed', redirectUrl?}`; no
+cookie is issued. Success → same `SessionStore.create` + `dsh_session` cookie
+as local mode, so every downstream gate is unchanged. `/api/auth/setup` is
+disabled (403) in this mode and `/login` never renders the setup form.
+`loginRedirectUrl` (default `http://localhost:5173/databuff/`; empty = `/login`)
+also drives the gateway's 302 for unauthenticated page requests. External usernames are normalized by
+`normalizeExternalUsername()` to `[A-Za-z0-9_-]{1,32}` (hash suffix for unsafe
+names) because they key ownership + workspace sandboxes.
+
+### Cookie 模式 (`authApiCookieMode`, 默认 `true`)
+Embedded scenario: no login form. On a missing local session the gateway
+forwards the browser `cookie` header to `authApiUrl` via
+`fetchExternalSession()` (method `authApiCheckMethod`, default GET; extra
+headers from `authApiForwardHeaders`). A 2xx JSON response with a username
+mints `dsh_session` on the served page and the request proceeds; later requests
+never re-check. Any failure → 302 to `loginRedirectUrl`, no cookie issued.
+`authApiMethod` remains the credential-mode method and is unused here.
+Page rendering injects `withAdminLocalStorageFlag()` (`src/gateway.ts`): admin
+sessions write `localStorage.dsh_admin="zmzAdmin"` before `</head>`, ordinary
+sessions remove it. Marker is a frontend hint only; gates still read the
+server-side session.
+
+Env overrides: `src/env-config.ts#applyEnvOverrides()` runs at plugin apply;
+`DSH_LOGIN_*` variables beat `cordis.yml` for all fields above. Explicit empty
+URL disables external mode; invalid numbers/booleans fall back to config.
+
 ## Cookie
 `dsh_session=<hex64>`; HttpOnly; SameSite=Strict; Path=/; Max-Age=sessionTtl.
 

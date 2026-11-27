@@ -1,0 +1,273 @@
+/**
+ * 外部登录信息接口适配层（方案 A）。
+ *
+ * 只负责「凭证 → 身份」这一段：在服务端调用配置的 HTTP 接口，把响应归一化成
+ * dsh-login 已经在用的 `{ username, isAdmin }`。成功之后仍然由 login-api 创建
+ * 本地 SessionStore 会话并下发 dsh_session Cookie，因此网关、/api 桥墙、
+ * dispatch guard、所有权隔离、能力注入等下游逻辑完全不用改。
+ *
+ * 未配置 authApiUrl 时登录流程仍走原来的 UserStore 本地校验，本模块不参与。
+ */
+import { createHash } from 'node:crypto'
+
+/** 浏览器请求头的最小可读形状（node:http 的 IncomingHttpHeaders 可直接传入）。 */
+export type HeaderSource = Readonly<Record<string, string | string[] | undefined>>
+
+/** 可注入的 fetch 形状；测试传入桩实现，生产用 globalThis.fetch。 */
+export type FetchLike = (input: string, init: RequestInit) => Promise<Response>
+
+/**
+ * 从浏览器请求头推导当前站点 origin，用于把相对接口路径（如
+ * `/webapi/api/v1/dsh/auth/status`）解析成绝对 URL。
+ *
+ * 优先信任反向代理写入的 `x-forwarded-proto`，否则用调用方给出的协议；
+ * Host 来自当前请求头，因此相对路径天然指向同一站点。
+ */
+export function originFromRequest(headers: HeaderSource, fallbackProtocol = 'http'): string {
+  const hostValue = headers.host
+  const host = typeof hostValue === 'string'
+    ? hostValue
+    : Array.isArray(hostValue) ? hostValue[0] : undefined
+  const forwarded = headers['x-forwarded-proto']
+  const rawProtocol = typeof forwarded === 'string'
+    ? forwarded.split(',')[0].trim()
+    : fallbackProtocol
+  const protocol = rawProtocol === 'http' || rawProtocol === 'https' ? rawProtocol : fallbackProtocol
+  return `${protocol}://${host ?? 'localhost'}`
+}
+
+/** 绝对 URL 原样使用；相对路径按给定 origin 解析。失败抛 ExternalAuthError。 */
+export function resolveAuthUrl(raw: string, origin?: string): URL {
+  try {
+    return new URL(raw)
+  } catch {
+    // 相对路径走下面的 origin 解析；其他非法值直接失败。
+  }
+  if (raw.startsWith('/') && origin !== undefined) {
+    try {
+      return new URL(raw, origin)
+    } catch {
+      // fall through
+    }
+  }
+  throw new ExternalAuthError('外部登录接口地址无效')
+}
+
+/** 外部接口的完整调用配置，由 plugin config 组装。 */
+export interface ExternalAuthConfig {
+  /** 接口地址（含 scheme 的绝对 URL）。 */
+  url: string
+  /** GET 或 POST；POST 时凭证放 JSON body，GET 时放 query。 */
+  method: string
+  /** 非空时附加 `Authorization: Bearer <token>`。 */
+  token: string
+  /** 需要从浏览器请求透传到外部接口的首部名（如 authorization、cookie）。 */
+  forwardHeaders: readonly string[]
+  /** 请求超时（毫秒）。 */
+  timeoutMs: number
+  /** 用户名在响应 JSON 中的路径，支持点分隔（如 data.user.name）。 */
+  userField: string
+  /** 管理员标记在响应 JSON 中的路径；布尔值直接采用，其他值按 adminRoles 匹配。 */
+  adminField: string
+  /** 非布尔管理员标记的候选值（如 role='admin'）。 */
+  adminRoles: readonly string[]
+}
+
+/** 归一化后的身份：直接喂给 SessionStore.create。 */
+export interface ExternalIdentity {
+  username: string
+  isAdmin: boolean
+}
+
+/** 外部接口调用失败（网络、状态码、响应结构不合法）。 */
+export class ExternalAuthError extends Error {
+  readonly status: number | undefined
+  constructor(message: string, status?: number) {
+    super(message)
+    this.name = 'ExternalAuthError'
+    this.status = status
+  }
+}
+
+const USERNAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
+
+/**
+ * 把外部账号名收敛成 dsh-login 内部安全标识。
+ *
+ * 所有权索引、工作区沙箱与用户列表都把 username 当键/路径段使用，外部系统的
+ * 邮箱、中文名、带点账号不能原样进来。合法值原样保留；其他值做字符替换并附
+ * 加 8 位 sha256 后缀，既可读又避免不同原始名折叠成同一个键。最长 32 字符。
+ */
+export function normalizeExternalUsername(raw: string): string {
+  const value = raw.trim()
+  if (USERNAME_PATTERN.test(value)) return value
+  const digest = createHash('sha256').update(value).digest('hex').slice(0, 8)
+  const stem = value
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 23)
+  return `${stem === '' ? 'u' : stem}_${digest}`
+}
+
+/** 按点分隔路径读取 JSON 字段；任一层不是对象即返回 undefined。 */
+export function readField(payload: unknown, path: string): unknown {
+  if (path === '') return payload
+  let current: unknown = payload
+  for (const key of path.split('.')) {
+    if (current === null || typeof current !== 'object') return undefined
+    current = (current as Record<string, unknown>)[key]
+  }
+  return current
+}
+
+function matchesRole(value: unknown, roles: readonly string[]): boolean {
+  if (typeof value === 'string' || typeof value === 'number') {
+    const text = String(value).toLowerCase()
+    return roles.some(role => role.toLowerCase() === text)
+  }
+  if (Array.isArray(value)) return value.some(item => matchesRole(item, roles))
+  return false
+}
+
+/**
+ * 从接口响应判定管理员。布尔字段直接采用；字符串/数组按 adminRoles 匹配；
+ * 配置字段缺失时退回到常见的 role / roles 字段。
+ */
+export function isAdminFromPayload(payload: unknown, config: ExternalAuthConfig): boolean {
+  const direct = readField(payload, config.adminField)
+  if (typeof direct === 'boolean') return direct
+  if (direct !== undefined && direct !== null) {
+    if (typeof direct === 'string' || typeof direct === 'number' || Array.isArray(direct)) {
+      return matchesRole(direct, config.adminRoles)
+    }
+  }
+  return matchesRole(readField(payload, 'role'), config.adminRoles)
+    || matchesRole(readField(payload, 'roles'), config.adminRoles)
+}
+
+/** 从接口响应中读出归一化的身份；用户名缺失即视为校验失败。 */
+function identityFromPayload(payload: unknown, config: ExternalAuthConfig): ExternalIdentity {
+  const rawUsername = readField(payload, config.userField)
+  if (typeof rawUsername !== 'string' || rawUsername.trim() === '') {
+    throw new ExternalAuthError('外部登录接口未返回用户名')
+  }
+  return {
+    username: normalizeExternalUsername(rawUsername),
+    isAdmin: isAdminFromPayload(payload, config),
+  }
+}
+
+/** 发起外部请求并把 2xx JSON 响应归一化为身份。 */
+async function requestIdentity(
+  url: URL,
+  init: RequestInit,
+  fetchImpl: FetchLike,
+  config: ExternalAuthConfig,
+): Promise<ExternalIdentity> {
+  let response: Response
+  try {
+    response = await fetchImpl(url.toString(), init)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    throw new ExternalAuthError(`外部登录接口不可达: ${message}`)
+  }
+  if (!response.ok) {
+    throw new ExternalAuthError(`外部登录接口返回 ${String(response.status)}`, response.status)
+  }
+  let payload: unknown
+  try {
+    payload = await response.json()
+  } catch {
+    throw new ExternalAuthError('外部登录接口未返回合法 JSON')
+  }
+  return identityFromPayload(payload, config)
+}
+
+/**
+ * 调用外部接口获取登录信息。任何失败都抛 ExternalAuthError，调用方据此回
+ * 401 + redirectUrl（或按配置跳到指定登录页），绝不降级成本地密码校验。
+ *
+ * @param credentials - 登录表单提交的账号密码。
+ * @param headers - 浏览器请求头，用于按配置透传 SSO token / Cookie。
+ * @param config - 接口调用配置。
+ * @param fetchImpl - 可注入的 fetch 实现，默认使用运行时全局 fetch。
+ * @param origin - 相对接口路径的解析基准（如 `http://host:port`）。
+ */
+export async function fetchExternalIdentity(
+  credentials: { username: string; password: string },
+  headers: HeaderSource,
+  config: ExternalAuthConfig,
+  fetchImpl: FetchLike = globalThis.fetch,
+  origin?: string,
+): Promise<ExternalIdentity> {
+  const method = config.method.toUpperCase() === 'GET' ? 'GET' : 'POST'
+  const url = resolveAuthUrl(config.url, origin)
+  if (method === 'GET') {
+    url.searchParams.set('username', credentials.username)
+    url.searchParams.set('password', credentials.password)
+  }
+
+  const requestHeaders: Record<string, string> = { accept: 'application/json' }
+  if (method === 'POST') requestHeaders['content-type'] = 'application/json'
+  if (config.token !== '') requestHeaders.authorization = `Bearer ${config.token}`
+  for (const name of config.forwardHeaders) {
+    // 已由本模块设置的头（accept / content-type / authorization）优先，
+    // 浏览器同名头不得覆盖服务端配置的 token，避免鉴权被外部输入干扰。
+    if (Object.keys(requestHeaders).some(key => key.toLowerCase() === name.toLowerCase())) continue
+    const value = headers[name.toLowerCase()]
+    if (typeof value === 'string') requestHeaders[name] = value
+    else if (Array.isArray(value)) requestHeaders[name] = value.join(', ')
+  }
+
+  const init: RequestInit = {
+    method,
+    headers: requestHeaders,
+    signal: AbortSignal.timeout(Math.max(1, config.timeoutMs)),
+  }
+  if (method === 'POST') init.body = JSON.stringify({ username: credentials.username, password: credentials.password })
+
+  return requestIdentity(url, init, fetchImpl, config)
+}
+
+/**
+ * Cookie 模式（嵌入场景）：不带账号密码，仅把浏览器 Cookie 透传给外部校验
+ * 接口，由对方判断当前访客是否已登录并返回身份。任何失败都抛
+ * ExternalAuthError，网关据此跳到指定登录页，绝不签发本地会话。
+ *
+ * `cookie` 头总是透传；`forwardHeaders` 里的额外头仍按配置透传。服务端配置
+ * 的 accept / content-type / authorization 优先，浏览器同名头不能覆盖它。
+ *
+ * @param headers - 浏览器请求头（node:http 的 IncomingHttpHeaders 可直接传入）。
+ * @param config - 接口调用配置；`method` 为 Cookie 模式的校验方法（GET/POST）。
+ * @param fetchImpl - 可注入的 fetch 实现，默认使用运行时全局 fetch。
+ * @param origin - 相对接口路径的解析基准（如 `http://host:port`）。
+ */
+export async function fetchExternalSession(
+  headers: HeaderSource,
+  config: ExternalAuthConfig,
+  fetchImpl: FetchLike = globalThis.fetch,
+  origin?: string,
+): Promise<ExternalIdentity> {
+  const method = config.method.toUpperCase() === 'POST' ? 'POST' : 'GET'
+  const url = resolveAuthUrl(config.url, origin)
+
+  const requestHeaders: Record<string, string> = { accept: 'application/json' }
+  if (method === 'POST') requestHeaders['content-type'] = 'application/json'
+  if (config.token !== '') requestHeaders.authorization = `Bearer ${config.token}`
+  for (const name of ['cookie', ...config.forwardHeaders]) {
+    if (Object.keys(requestHeaders).some(key => key.toLowerCase() === name.toLowerCase())) continue
+    const value = headers[name.toLowerCase()]
+    if (typeof value === 'string') requestHeaders[name] = value
+    else if (Array.isArray(value)) requestHeaders[name] = value.join(', ')
+  }
+
+  const init: RequestInit = {
+    method,
+    headers: requestHeaders,
+    signal: AbortSignal.timeout(Math.max(1, config.timeoutMs)),
+  }
+  if (method === 'POST') init.body = '{}'
+
+  return requestIdentity(url, init, fetchImpl, config)
+}

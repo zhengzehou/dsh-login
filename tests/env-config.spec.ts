@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest'
+import { applyEnvOverrides, ENV_KEYS } from '../src/env-config.ts'
+import type { Config } from '../src/config.ts'
+
+const base: Config = {
+  password: 'DSH_LOGIN_PASSWORD',
+  distIndex: '',
+  dataDir: '',
+  sessionTtl: 3600,
+  enabled: true,
+  takeOverWebRuntime: true,
+  trustedHosts: [],
+  autoTrustHosts: true,
+  defaultWorkspace: true,
+  workspaceRoot: '',
+  remoteWebUiCompat: true,
+  remoteWebUiPublicBaseUrl: '',
+  quietDenials: true,
+  apiBridgeAuth: true,
+  uiRoleGate: true,
+  authApiUrl: 'https://default.example.com/login',
+  authApiMethod: 'POST',
+  authApiToken: 'default-token',
+  authApiForwardHeaders: ['x-default'],
+  authApiTimeoutMs: 5000,
+  authApiUserField: 'username',
+  authApiAdminField: 'isAdmin',
+  authApiAdminRoles: ['admin'],
+  loginRedirectUrl: '/login',
+  authApiCookieMode: false,
+  authApiCheckMethod: 'GET',
+}
+
+describe('applyEnvOverrides', () => {
+  it('keeps every configured value when no variables are set', () => {
+    expect(applyEnvOverrides(base, {})).toEqual(base)
+  })
+
+  it('overrides URL, token, redirect, cookie mode and check method', () => {
+    const result = applyEnvOverrides(base, {
+      [ENV_KEYS.authApiUrl]: ' https://sso.example.com/check ',
+      [ENV_KEYS.authApiToken]: 'secret-token',
+      [ENV_KEYS.loginRedirectUrl]: 'https://sso.example.com/login',
+      [ENV_KEYS.authApiCookieMode]: 'TRUE',
+      [ENV_KEYS.authApiCheckMethod]: 'post',
+    })
+    expect(result.authApiUrl).toBe('https://sso.example.com/check')
+    expect(result.authApiToken).toBe('secret-token')
+    expect(result.loginRedirectUrl).toBe('https://sso.example.com/login')
+    expect(result.authApiCookieMode).toBe(true)
+    expect(result.authApiCheckMethod).toBe('post')
+    // 未被覆盖的字段保持原值
+    expect(result.sessionTtl).toBe(base.sessionTtl)
+  })
+
+  it('lets an explicit empty URL disable external mode', () => {
+    expect(applyEnvOverrides(base, { [ENV_KEYS.authApiUrl]: '' }).authApiUrl).toBe('')
+  })
+
+  it('parses comma-separated lists and lets an empty value clear them', () => {
+    const parsed = applyEnvOverrides(base, {
+      [ENV_KEYS.authApiForwardHeaders]: ' authorization, cookie , ,',
+      [ENV_KEYS.authApiAdminRoles]: 'admin, superadmin',
+    })
+    expect(parsed.authApiForwardHeaders).toEqual(['authorization', 'cookie'])
+    expect(parsed.authApiAdminRoles).toEqual(['admin', 'superadmin'])
+
+    const cleared = applyEnvOverrides(base, { [ENV_KEYS.authApiAdminRoles]: '' })
+    expect(cleared.authApiAdminRoles).toEqual([])
+  })
+
+  it('accepts positive timeouts and ignores invalid ones', () => {
+    expect(applyEnvOverrides(base, { [ENV_KEYS.authApiTimeoutMs]: '2500' }).authApiTimeoutMs).toBe(2500)
+    expect(applyEnvOverrides(base, { [ENV_KEYS.authApiTimeoutMs]: 'abc' }).authApiTimeoutMs).toBe(5000)
+    expect(applyEnvOverrides(base, { [ENV_KEYS.authApiTimeoutMs]: '0' }).authApiTimeoutMs).toBe(5000)
+  })
+
+  it('falls back on unknown boolean values', () => {
+    expect(applyEnvOverrides(base, { [ENV_KEYS.authApiCookieMode]: 'maybe' }).authApiCookieMode).toBe(false)
+    expect(applyEnvOverrides(base, { [ENV_KEYS.authApiCookieMode]: 'off' }).authApiCookieMode).toBe(false)
+    expect(applyEnvOverrides({ ...base, authApiCookieMode: true }, { [ENV_KEYS.authApiCookieMode]: 'no' }).authApiCookieMode).toBe(false)
+  })
+})

@@ -15,6 +15,7 @@ import { UserStore } from '../src/users.ts'
 import { createLoginHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from '../src/login-api.ts'
 import { COOKIE_NAME, extractSessionToken } from '../src/auth.ts'
 import { TrustedHosts } from '../src/hosts.ts'
+import { normalizeExternalUsername, type ExternalAuthConfig, type FetchLike } from '../src/external-auth.ts'
 
 let root: string | undefined
 let context: Context | undefined
@@ -88,10 +89,20 @@ async function postJsonWithHost(port: number, host: string, path: string, body: 
 }
 
 /** Register login/logout/setup/admin-free routes exactly like src/index.ts does. */
-async function registerAuthRoutes(ctx: Context, users: UserStore, store: SessionStore, opts?: { hosts?: TrustedHosts; autoTrust?: boolean }): Promise<void> {
+async function registerAuthRoutes(ctx: Context, users: UserStore, store: SessionStore, opts?: {
+  hosts?: TrustedHosts
+  autoTrust?: boolean
+  external?: ExternalAuthConfig
+  loginRedirectUrl?: string
+  fetchImpl?: FetchLike
+}): Promise<void> {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/api/auth/login', auth: 'anonymous',
-    handler: createLoginHandler({ users, store, sessionTtl: 3600, hosts: opts?.hosts, autoTrust: opts?.autoTrust }),
+    handler: createLoginHandler({
+      users, store, sessionTtl: 3600,
+      hosts: opts?.hosts, autoTrust: opts?.autoTrust,
+      external: opts?.external, loginRedirectUrl: opts?.loginRedirectUrl, fetchImpl: opts?.fetchImpl,
+    }),
   }), 'login')
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/api/auth/logout', auth: 'anonymous',
@@ -103,7 +114,7 @@ async function registerAuthRoutes(ctx: Context, users: UserStore, store: Session
   }), 'logout redirect')
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/api/auth/setup', auth: 'anonymous',
-    handler: createSetupHandler({ users, store, sessionTtl: 3600 }),
+    handler: createSetupHandler({ users, store, sessionTtl: 3600, external: opts?.external }),
   }), 'setup')
 }
 
@@ -303,5 +314,56 @@ describe('GET /logout', () => {
     const res = await fetch(`http://127.0.0.1:${String(port)}/logout`, { redirect: 'manual' })
     expect(res.status).toBe(302)
     expect(res.headers.get('location')).toBe('/login')
+  })
+})
+
+describe('external login info API mode', () => {
+  const external: ExternalAuthConfig = {
+    url: 'https://id.example.com/api/login',
+    method: 'POST',
+    token: '',
+    forwardHeaders: [],
+    timeoutMs: 1000,
+    userField: 'data.user.name',
+    adminField: 'data.user.role',
+    adminRoles: ['admin'],
+  }
+
+  it('creates a local session from the external identity without local users', { timeout: 60_000 }, async () => {
+    const { ctx, port, users } = await bootWithCreds()
+    const store = new SessionStore(3600)
+    const fetchImpl: FetchLike = async () => new Response(JSON.stringify({
+      data: { user: { name: 'alice@example.com', role: 'admin' } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+    await registerAuthRoutes(ctx, users, store, { external, fetchImpl })
+    const res = await postJson(port, '/api/auth/login', { username: 'ignored', password: 'ignored' })
+    expect(res.status).toBe(200)
+    const expectedUser = normalizeExternalUsername('alice@example.com')
+    // 外部身份自动登记到账号列表，在线数由会话统计给出。
+    expect(await users.list()).toEqual([expect.objectContaining({ username: expectedUser, isAdmin: true, external: true })])
+    expect(store.onlineCounts().get(expectedUser)).toBe(1)
+    const token = extractSessionToken(String(res.headers.get('set-cookie')).split(';')[0])!
+    expect(store.verify(token)).toMatchObject({ user: expectedUser, isAdmin: true })
+  })
+
+  it('returns 401 with the configured redirectUrl when the API call fails', { timeout: 60_000 }, async () => {
+    const { ctx, port, users } = await bootWithCreds()
+    await registerAuthRoutes(ctx, users, new SessionStore(3600), {
+      external,
+      loginRedirectUrl: 'https://sso.example.com/login',
+      fetchImpl: async () => new Response('{}', { status: 503 }),
+    })
+    const res = await postJson(port, '/api/auth/login', { username: 'alice', password: 'pw' })
+    expect(res.status).toBe(401)
+    expect(res.json).toEqual({ error: 'external authentication failed', redirectUrl: 'https://sso.example.com/login' })
+    expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('never calls the setup handler in external mode', { timeout: 60_000 }, async () => {
+    const { ctx, port, users } = await bootWithCreds()
+    await registerAuthRoutes(ctx, users, new SessionStore(3600), { external })
+    const res = await postJson(port, '/api/auth/setup', { username: 'root', password: 'pw' })
+    expect(res.status).toBe(403)
+    expect(await users.isEmpty()).toBe(true)
   })
 })

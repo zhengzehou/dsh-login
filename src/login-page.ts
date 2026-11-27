@@ -540,8 +540,14 @@ export function renderLoginPage(): string {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: username.value, password: password.value }),
         });
+        var data = null;
+        try { data = await res.json(); } catch (err) { data = null; }
         if (res.ok) {
           window.location = '/';
+        } else if (data && data.redirectUrl) {
+          // 外部身份模式下接口失败时后端给出登录页地址，由浏览器完成跳转。
+          // 不用 302 直接响应 fetch：fetch 会自动跟随并把 POST 改成 GET。
+          window.location = data.redirectUrl;
         } else if (res.status === 401) {
           error.textContent = '用户名或密码错误';
           password.value = '';

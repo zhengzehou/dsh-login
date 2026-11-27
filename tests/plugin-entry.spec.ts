@@ -39,6 +39,8 @@ async function loadComposition(): Promise<{ ctx: Context; port: number; distInde
     "  name: '@islibaodong/dsh-login'",
     '  config:',
     '    password: DSH_LOGIN_PASSWORD',
+    "    authApiUrl: ''",
+    "    loginRedirectUrl: ''",
     `    distIndex: '${distIndex}'`,
     `    dataDir: '${dataDir}'`,
     '    sessionTtl: 3600',

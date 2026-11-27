@@ -5,10 +5,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import { serveStatic } from './serve-static.ts'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { SessionStore } from './session.ts'
-import { extractSessionToken } from './auth.ts'
+import { buildCookieHeader, extractSessionToken } from './auth.ts'
 import { applyUiGate } from './ui-gate.ts'
 import type { Config } from './config.ts'
 import type { WebIdentity } from './web-auth.ts'
+import type { TrustedHosts } from './hosts.ts'
+import type { ExternalAuthConfig, FetchLike } from './external-auth.ts'
+import { fetchExternalSession, originFromRequest } from './external-auth.ts'
+import type { UserStore } from './users.ts'
 
 /**
  * Render index.html through the webserver's injection pipeline.
@@ -39,6 +43,23 @@ function indexRenderer(ctx: Context, distIndex: string): (peer?: unknown) => Pro
     const pagePeer = peer ?? { principal: { kind: 'owner' } }
     return render.call(webServer, body, pagePeer)
   }
+}
+
+/**
+ * 在已渲染的 index.html 中按会话角色写入浏览器标记。外部接口返回的 isAdmin
+ * 已存进本地会话，这里直接据会话注入同步脚本：管理员写入
+ * localStorage.dsh_admin=zmzAdmin，普通用户清除旧值，避免切换身份后残留。
+ * 脚本放在 head 末尾，确保应用启动代码读取前已完成。
+ */
+export function withAdminLocalStorageFlag(html: string, isAdmin: boolean): string {
+  const script = isAdmin
+    ? '<script>try{localStorage.setItem("dsh_admin","zmzAdmin")}catch(e){}</script>'
+    : '<script>try{localStorage.removeItem("dsh_admin")}catch(e){}</script>'
+  const headEnd = html.indexOf('</head>')
+  if (headEnd >= 0) return html.slice(0, headEnd) + script + html.slice(headEnd)
+  const bodyEnd = html.indexOf('</body>')
+  if (bodyEnd >= 0) return html.slice(0, bodyEnd) + script + html.slice(bodyEnd)
+  return script + html
 }
 
 /**
@@ -205,6 +226,19 @@ function createAuthorizeIndex(ctx: Context): (req: IncomingMessage, res: ServerR
   }
 }
 
+/** 网关的外部身份依赖；Cookie 模式（authApiCookieMode）下生效。 */
+export interface GatewayExternalDeps {
+  /** 外部接口配置，与 /api/auth/login 共用同一份。 */
+  external?: ExternalAuthConfig | undefined
+  /** 自动信任成功校验请求的 Host（与登录接口同一套注册表）。 */
+  hosts?: TrustedHosts | undefined
+  autoTrust?: boolean | undefined
+  /** 测试注入的 fetch 实现；生产不设置。 */
+  fetchImpl?: FetchLike | undefined
+  /** 外部身份自动登记到账号列表。可选以兼容旧调用方。 */
+  users?: UserStore | undefined
+}
+
 /**
  * Create the gateway handler used as the webserver fallback. The dsh-login
  * login wall runs first: no valid dsh-login cookie → 302 to /login for any
@@ -224,10 +258,14 @@ export function createGatewayHandler(
   config: Config,
   store: SessionStore,
   identity?: WebIdentity,
+  deps: GatewayExternalDeps = {},
 ): WebRoute['handler'] {
   const distRoot = dirname(config.distIndex)
   const renderIndex = indexRenderer(ctx, config.distIndex)
   const authorizeIndex = createAuthorizeIndex(ctx)
+  // 默认接口地址是同站相对路径，按当前请求 Host 解析；协议优先取监听器
+  // 的协议决策（与 createAuthorizeIndex 一致），可被 x-forwarded-proto 覆盖。
+  const serverProtocol = (ctx.webServer as { protocol?: string } | undefined)?.protocol === 'https:' ? 'https' : 'http'
 
   return async (req: IncomingMessage, res: ServerResponse, admitted?: unknown) => {
     // Non-GET/HEAD without a matching named route is 405 (fallback-only
@@ -237,10 +275,43 @@ export function createGatewayHandler(
       res.end()
       return
     }
-    const token = extractSessionToken(req.headers.cookie)
-    const session = token === undefined ? undefined : store.verify(token)
+    let token = extractSessionToken(req.headers.cookie)
+    let session = token === undefined ? undefined : store.verify(token)
+    // Cookie 模式：嵌入场景下浏览器没有本地会话，但已在外站登录。拿浏览器
+    // Cookie 去问外部接口；成功则就地签发 dsh_session 并继续服务，失败才跳
+    // 登录页。本地会话一旦建立，后续请求不再调用外部接口。
+    if (session === undefined && config.authApiCookieMode && deps.external !== undefined) {
+      try {
+        const identityFromApi = await fetchExternalSession(
+          req.headers,
+          { ...deps.external, method: config.authApiCheckMethod },
+          deps.fetchImpl,
+          originFromRequest(req.headers, serverProtocol),
+        )
+        // 自动登记外部身份到账号列表（含禁用心智）：写凭据失败不能阻断放行。
+        if (deps.users !== undefined) {
+          const registered = await deps.users.upsertExternal(identityFromApi.username, identityFromApi.isAdmin).catch(() => undefined)
+          // 本地禁用的账号即便外部接口放行也不建会话。
+          if (registered === undefined) throw new Error('external account disabled')
+        }
+        const created = store.create(identityFromApi.username, identityFromApi.isAdmin)
+        if (deps.autoTrust === true && deps.hosts !== undefined) {
+          const host = req.headers.host
+          if (typeof host === 'string' && host !== '') deps.hosts.learn(host)
+        }
+        res.setHeader('Set-Cookie', buildCookieHeader(created.token, config.sessionTtl))
+        token = created.token
+        session = created
+      } catch {
+        // 外部接口不可达 / 判定未登录：落到下面的 302 逻辑，不签发本地会话。
+      }
+    }
     if (session === undefined) {
-      res.writeHead(302, { Location: '/login' })
+      // 配置了指定登录页时直接跳过去（可以是同域路径，也可以是外部 SSO 站点）；
+      // 未配置时保持原来的内置 /login。
+      const configured = config.loginRedirectUrl
+      const location = configured === undefined || configured === '' ? '/login' : configured
+      res.writeHead(302, { Location: location })
       res.end()
       return
     }
@@ -262,9 +333,12 @@ export function createGatewayHandler(
     // by serveStatic only for the index document, and the session was just
     // verified above, so the per-request closure sees the live identity.
     // Admins (and deployments with the gate off) get the unmodified render.
-    const render = config.uiRoleGate && !session.isAdmin
+    const baseRender = config.uiRoleGate && !session.isAdmin
       ? async (): Promise<string> => applyUiGate(await renderIndex(pagePeer))
       : async (): Promise<string> => renderIndex(pagePeer)
+    // 外部校验结果已经落在 session.isAdmin 上；把管理员标记同步给浏览器，
+    // 普通用户则清掉可能残留的旧标记。注入放在 UI gate 之后，避免被门控改写。
+    const render = async (): Promise<string> => withAdminLocalStorageFlag(await baseRender(), session.isAdmin)
     await serveStatic(
       decodeURIComponent(rawPath),
       res,

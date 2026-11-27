@@ -24,11 +24,13 @@ import { DefaultWorkspaceProvisioner, type WorkspaceRegistryLike } from './provi
 import { createHostSessionApi, createHostSessionSource, tryGetService } from './host-session-access.ts'
 import { probeOwnedSessionIds } from './bridge-list-filter.ts'
 import { createLoginHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from './login-api.ts'
+import type { ExternalAuthConfig } from './external-auth.ts'
 import { createAdminRoutes } from './admin-api.ts'
 import { renderLoginPage, renderSetupPage } from './login-page.ts'
 import { provideWebRuntime, resolveDistIndex } from './web-runtime.ts'
 import { resolveDshHome } from './http-json.ts'
 import { deriveCapabilities } from './capabilities.ts'
+import { applyEnvOverrides } from './env-config.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'dsh-login'
@@ -128,7 +130,9 @@ function registerGatewayFallback(webServer: FallbackHost, handler: WebRoute['han
  * the shipped cordis.patch.yml disables) and serves the frontend dist
  * through the authenticated gateway.
  */
-export function apply(ctx: Context, config: Config): void {
+export function apply(ctx: Context, rawConfig: Config): void {
+  // 环境变量覆盖 cordis.yml；只影响外部登录相关字段，其余行为不变。
+  const config = applyEnvOverrides(rawConfig)
   if (!config.enabled) return
   const dataDir = config.dataDir === '' ? join(resolveDshHome(), '.dsh-login') : config.dataDir
   // Persisted session store: sessions survive a process restart (so an already
@@ -156,7 +160,27 @@ export function apply(ctx: Context, config: Config): void {
   })
   const distIndex = config.distIndex === '' ? resolveDistIndex() : config.distIndex
   const gatewayConfig = { ...config, distIndex }
-  const loginDeps = { users, store, sessionTtl: config.sessionTtl, hosts, autoTrust: config.autoTrustHosts }
+  // 方案 A：配置了接口地址即进入外部身份模式；为空时 behavior 与原来完全一致。
+  // 这里只组装纯数据配置，不在此处发请求，避免影响插件启动时序。
+  const externalAuth: ExternalAuthConfig | undefined = config.authApiUrl === '' ? undefined : {
+    url: config.authApiUrl,
+    method: config.authApiMethod,
+    token: config.authApiToken,
+    forwardHeaders: config.authApiForwardHeaders,
+    timeoutMs: config.authApiTimeoutMs,
+    userField: config.authApiUserField,
+    adminField: config.authApiAdminField,
+    adminRoles: config.authApiAdminRoles,
+  }
+  const loginDeps = {
+    users,
+    store,
+    sessionTtl: config.sessionTtl,
+    hosts,
+    autoTrust: config.autoTrustHosts,
+    external: externalAuth,
+    loginRedirectUrl: config.loginRedirectUrl,
+  }
 
   // Capture the webRuntime LAN literals so the /api takeover trusts the
   // bound LAN addresses automatically (the shipped connection row read them
@@ -193,8 +217,9 @@ export function apply(ctx: Context, config: Config): void {
     // rc.5 lines ignore the field.
     auth: 'anonymous',
     handler: async (_req, res) => {
-      // No users yet → first-time setup form; otherwise the login form.
-      const html = (await users.isEmpty()) ? renderSetupPage() : renderLoginPage()
+      // 外部模式下没有本地用户库，只渲染登录表单；本地模式首次使用仍显示
+      // 初始化设密表单。setup 接口本身在外部模式下也会返回 403。
+      const html = (externalAuth === undefined && await users.isEmpty()) ? renderSetupPage() : renderLoginPage()
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(html)
     },
@@ -204,7 +229,12 @@ export function apply(ctx: Context, config: Config): void {
   // owner Peer per live dsh_session, registered as a credential provider on
   // `connection.authentication` below.
   const identity = createWebIdentity(ctx, store)
-  const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity)
+  const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity, {
+    external: externalAuth,
+    hosts,
+    autoTrust: config.autoTrustHosts,
+    users,
+  })
 
   ctx.effect(() => ctx.webServer.register(loginPageRoute), 'dsh-login: /login')
   ctx.effect(() => ctx.webServer.register({

@@ -111,6 +111,7 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
           isAdmin: record.isAdmin,
           lastLoginAt: record.lastLoginAt ?? null,
           disabled: record.disabled === true,
+          external: record.external === true,
           onlineSessions: online.get(record.username) ?? 0,
         })),
       })

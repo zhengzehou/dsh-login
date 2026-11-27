@@ -11,6 +11,11 @@ export interface UserRecord {
   lastLoginAt?: number
   /** Disabled accounts cannot log in; absent on legacy records (= false). */
   disabled?: boolean
+  /**
+   * 外部身份自动登记的用户（来自 authApiUrl 校验结果）。这类记录持有不可知的
+   * 随机密码哈希，永远不能通过本地密码校验；账号列表用它区分来源。
+   */
+  external?: boolean
 }
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_-]{1,32}$/
@@ -65,9 +70,48 @@ export class UserStore {
     const record = (await this.list()).find(u => u.username === username)
     if (record === undefined) return undefined
     // Disabled accounts fail closed with the same generic miss as unknown
-    // users — no signal that the account exists.
-    if (record.disabled === true) return undefined
+    // users — no signal that the account exists. External identities never
+    // carry a usable local password: their hash is random and unknown.
+    if (record.disabled === true || record.external === true) return undefined
     return constantTimeEqualHex(hashPassword(password, record.salt), record.hash) ? record : undefined
+  }
+
+  /**
+   * Register (or refresh) an identity returned by the external auth API so it
+   * appears in the admin account list. Existing non-external accounts are left
+   * untouched except for the audit stamp; an external account's `isAdmin` is
+   * refreshed from the API (the API is authoritative for roles). Disabled
+   * records are rejected so a locally disabled account stays out even when
+   * the external system still says yes.
+   *
+   * @returns undefined when the account is disabled; otherwise the record.
+   */
+  async upsertExternal(username: string, isAdmin: boolean): Promise<UserRecord | undefined> {
+    if (!USERNAME_PATTERN.test(username)) throw new Error('invalid username')
+    const records = await this.list()
+    const existing = records.find(u => u.username === username)
+    if (existing !== undefined) {
+      if (existing.disabled === true) return undefined
+      // 同名本地账号：保留其密码与角色，不劫持本地账号治理；只记审计时间。
+      // 同名外部账号：接口是角色权威，同步 isAdmin。
+      if (existing.external === true) existing.isAdmin = isAdmin
+      existing.lastLoginAt = Date.now()
+      await this.credentials.set(this.ref, JSON.stringify(records))
+      return existing
+    }
+    const salt = randomBytes(16).toString('hex')
+    const record: UserRecord = {
+      username,
+      salt,
+      // 32 字节随机密码的哈希：任何人（包括管理员）都无法用本地密码登录。
+      hash: hashPassword(randomBytes(32).toString('hex'), salt),
+      isAdmin,
+      external: true,
+      createdAt: Date.now(),
+      lastLoginAt: Date.now(),
+    }
+    await this.credentials.set(this.ref, JSON.stringify([...records, record]))
+    return record
   }
 
   /**

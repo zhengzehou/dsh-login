@@ -131,13 +131,111 @@ A successful login/setup auto-learns the request Host (gated by `autoTrustHosts`
 true), so a public host reached through frp/隧道/tunnels is trusted after one login; learned
 hosts bind immediately and removals apply without a restart.
 
+## External login info API (option A)
+
+When `authApiUrl` is set, `POST /api/auth/login` no longer checks the local
+scrypt user store. The server calls that endpoint for `{ username, isAdmin }`
+and, on success, mints the usual local `dsh_session`. Any transport error,
+non-2xx status, or response without a username returns
+`401 { error: 'external authentication failed', redirectUrl }`; the login page
+redirects to `loginRedirectUrl`, and unauthenticated page requests are 302'd
+there by the gateway. Leaving `authApiUrl` empty restores the original flow.
+
+```yaml
+authApiUrl: '/webapi/api/v1/dsh/auth/status'  # default same-site path; empty = local user store
+authApiMethod: 'POST'                                 # POST (JSON body) or GET (query)
+authApiToken: ''                                      # non-empty = Authorization: Bearer <token>
+authApiForwardHeaders: []                             # e.g. ['authorization']
+authApiTimeoutMs: 5000
+authApiUserField: 'username'                          # dotted paths supported
+authApiAdminField: 'isAdmin'                          # boolean, or matched against adminRoles
+authApiAdminRoles: ['admin']
+loginRedirectUrl: 'http://localhost:5173/databuff/'     # default external login page; empty = built-in /login
+authApiCookieMode: true                                # default: embedded cookie mode, no login form; false = form mode
+authApiCheckMethod: 'GET'                              # method used by the cookie check (GET/POST)
+```
+
+### Environment-variable overrides (no cordis.yml edit)
+
+At plugin startup `src/env-config.ts` overrides the fields above from
+`DSH_LOGIN_*` variables; they take precedence over `cordis.yml`. Change a
+variable and restart DSH — no plugin rebuild is needed. An explicitly empty
+value overrides to empty: `DSH_LOGIN_AUTH_API_URL=''` disables external mode
+and restores local user-store verification.
+
+| Variable | Config field | Notes |
+|---|---|---|
+| `DSH_LOGIN_AUTH_API_URL` | `authApiUrl` | default `/webapi/api/v1/dsh/auth/status`; relative paths resolve against the request host; empty = local verification |
+| `DSH_LOGIN_AUTH_API_METHOD` | `authApiMethod` | credential-mode method |
+| `DSH_LOGIN_AUTH_API_TOKEN` | `authApiToken` | used verbatim, not trimmed |
+| `DSH_LOGIN_AUTH_API_FORWARD_HEADERS` | `authApiForwardHeaders` | comma-separated; empty clears |
+| `DSH_LOGIN_AUTH_API_TIMEOUT_MS` | `authApiTimeoutMs` | positive integer; invalid values ignored |
+| `DSH_LOGIN_AUTH_API_USER_FIELD` | `authApiUserField` | username field path |
+| `DSH_LOGIN_AUTH_API_ADMIN_FIELD` | `authApiAdminField` | admin field path |
+| `DSH_LOGIN_AUTH_API_ADMIN_ROLES` | `authApiAdminRoles` | comma-separated; empty clears |
+| `DSH_LOGIN_AUTH_API_COOKIE_MODE` | `authApiCookieMode` | default `true`; `true/false`, `1/0`, `yes/no`, `on/off` |
+| `DSH_LOGIN_AUTH_API_CHECK_METHOD` | `authApiCheckMethod` | cookie-mode method |
+| `DSH_LOGIN_LOGIN_REDIRECT_URL` | `loginRedirectUrl` | failure redirect target; default `http://localhost:5173/databuff/`; empty = built-in `/login` |
+
+### Cookie mode (embedded in an external system, no login page)
+
+`authApiCookieMode` defaults to `true`. When it is on and a request has no
+local `dsh_session`, the gateway forwards the browser's `cookie` header to
+`authApiUrl` (method from `authApiCheckMethod`, default GET) and lets your
+endpoint decide whether the visitor is logged in. The response format is the same as credential mode: 2xx
+JSON with at least the username field (default `username`, dotted paths
+supported); the admin flag comes from `authApiAdminField` /
+`authApiAdminRoles`.
+
+On success dsh-login immediately creates a local session, sets `dsh_session` on
+the page response, and serves the app; subsequent requests use only the local
+cookie and never call the external API again. The identity is also registered
+in the account list (marked `external`, with an unknowable random password hash
+so local password login is impossible); the panel's online status is counted
+from live local sessions. On failure (unreachable, non-2xx, or no username) the
+gateway 302s to `loginRedirectUrl` without issuing a cookie.
+
+Browser marker: while rendering the page, the gateway injects a synchronous
+script before `</head>` based on the local session's `isAdmin` — admins get
+`localStorage.dsh_admin = "zmzAdmin"`, ordinary users get
+`removeItem("dsh_admin")` so a stale value cannot linger. This marker is only a
+frontend role hint; authorization always uses the server-side session.
+
+The `cookie` header is always forwarded in this mode; `authApiForwardHeaders`
+adds extra headers (e.g. an SSO token). When DSH and the external system are on
+different domains, the cookie must still reach the DSH server with the page
+request (shared parent domain or a same-origin reverse proxy), otherwise the
+check cannot see it.
+
+Both `authApiUrl` (the same-site path `/webapi/api/v1/dsh/auth/status`) and
+`authApiCookieMode` (`true`) are enabled by default, so external cookie mode is
+on out of the box. If your deployment does not serve that endpoint, set
+`DSH_LOGIN_AUTH_API_URL` explicitly (or to an empty string to restore local
+user-store verification); to use the built-in login form instead, set
+`DSH_LOGIN_AUTH_API_COOKIE_MODE=false`.
+
+Notes: the endpoint is called server-side only; tokens and browser credentials
+are never shipped to the client. External usernames are normalized to
+`[A-Za-z0-9_-]{1,32}` because they key the ownership index and workspace
+sandbox. `/api/auth/setup` returns 403 in external mode. Verified external
+identities appear in 设置-用户管理 marked `external`, with last-login time and
+live online counts; a same-named local account is never hijacked (its password
+and role stay intact). Disabling or removing an external user revokes its
+sessions and blocks further external checks. Sessions remain local and survive
+restarts until `sessionTtl`. `loginRedirectUrl` defaults to
+`http://localhost:5173/databuff/`; visitors on other machines will be sent to
+their own localhost, so override `DSH_LOGIN_LOGIN_REDIRECT_URL` with a real
+host for production. If `loginRedirectUrl` is on another domain,
+`SameSite=Strict` will drop the cookie on the cross-site return leg — use a
+same-domain return page. Never point `loginRedirectUrl` at `/login` itself.
+
 ## Security notes
 
 ### Protected by the gateway
 
 | Asset | Protection |
 |-------|-----------|
-| Page navigation (`/`) | 302 redirect to `/login` if unauthenticated |
+| Page navigation (`/`) | 302 redirect to `loginRedirectUrl` (default `http://localhost:5173/databuff/`; `/login` when set empty) if unauthenticated |
 | Static assets (`/assets/*.js`, `.css`, etc.) | Same gateway check |
 | SPA routes (`/conversations`, `/settings`, etc.) | Same gateway check |
 

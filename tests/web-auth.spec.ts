@@ -156,6 +156,7 @@ describe('alpha.1 connection admission (full composition)', () => {
       "  name: '@islibaodong/dsh-login'",
       '  config:',
       '    password: DSH_LOGIN_PASSWORD',
+      "    authApiUrl: ''",
       `    distIndex: '${distIndex}'`,
       `    dataDir: '${dataDir}'`,
       '    sessionTtl: 3600',
