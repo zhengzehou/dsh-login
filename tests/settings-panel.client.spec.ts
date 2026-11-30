@@ -195,6 +195,94 @@ describe('settings-panel client factory', () => {
     await flush()
     expect(sections).toHaveLength(0)
   })
+
+  it('derives the mount prefix from document.baseURI when no global is injected', async () => {
+    // DSH deployed under /dsh/ (reverse-proxy prefix): an absolute
+    // '/api/auth/me' escapes the mount and is answered by the proxy, so the
+    // admin probe never sees isAdmin and the 用户管理 entry vanishes. With no
+    // injected global, the page base still names the mount, so the first path
+    // segment of document.baseURI supplies the prefix.
+    const { ctx, sections } = makeCtx()
+    const calls: string[] = []
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('document', {
+      baseURI: 'https://opt.example.com/dsh/',
+      querySelector: () => null,
+      createElement: () => ({ style: {}, dataset: {}, setAttribute: () => {}, appendChild: () => {} }),
+      head: { append: () => {}, appendChild: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+    fetchMock.mockImplementation(async (url: unknown) => {
+      calls.push(String(url))
+      return { ok: true, json: async () => ({ username: 'root', isAdmin: true, usersSidebarVisible: false }) }
+    })
+    factory(makeRequire()).apply(ctx)
+    await flush()
+    expect(calls).toContain('/dsh/api/auth/me')
+    expect(sections).toHaveLength(1)
+    expect(sections[0]!.options.id).toBe('users')
+  })
+
+  it('falls back to the location.pathname segment when the page URL lost its trailing slash', async () => {
+    // https://opt.example.com/dsh (no trailing slash) collapses
+    // document.baseURI to the site root, so the baseURI signal is useless and
+    // the old code requested /api/auth/me at the root. The first path segment
+    // still names the mount: probe it first, and remember it once it answers.
+    const { ctx, sections } = makeCtx()
+    const calls: string[] = []
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('location', { pathname: '/dsh/' })
+    vi.stubGlobal('document', {
+      baseURI: 'https://opt.example.com/',
+      querySelector: () => null,
+      createElement: () => ({ style: {}, dataset: {}, setAttribute: () => {}, appendChild: () => {} }),
+      head: { append: () => {}, appendChild: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+    fetchMock.mockImplementation(async (url: unknown) => {
+      calls.push(String(url))
+      if (String(url) === '/dsh/api/auth/me') {
+        return { ok: true, json: async () => ({ username: 'root', isAdmin: true }) }
+      }
+      return { ok: false, json: async () => ({ error: 'not found' }) }
+    })
+    factory(makeRequire()).apply(ctx)
+    await flush()
+    expect(calls[0]).toBe('/dsh/api/auth/me')
+    expect(calls).not.toContain('/api/auth/me')
+    expect(sections).toHaveLength(1)
+    expect(sections[0]!.options.id).toBe('users')
+  })
+
+  it('prefers the injected window.__DSH_LOGIN_BASE__ prefix over document.baseURI', async () => {
+    // The gateway injects the configured mount prefix as a page global; when
+    // present it wins, so a deployment whose page base happens to differ (or
+    // a proxy that rewrites the document URL) still hits the plugin routes.
+    const { ctx, sections } = makeCtx()
+    const calls: string[] = []
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('window', { __DSH_LOGIN_BASE__: '/dsh/' })
+    vi.stubGlobal('document', {
+      baseURI: 'https://opt.example.com/',
+      querySelector: () => null,
+      createElement: () => ({ style: {}, dataset: {}, setAttribute: () => {}, appendChild: () => {} }),
+      head: { append: () => {}, appendChild: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })
+    fetchMock.mockImplementation(async (url: unknown) => {
+      calls.push(String(url))
+      return { ok: true, json: async () => ({ username: 'root', isAdmin: true, usersSidebarVisible: false }) }
+    })
+    factory(makeRequire()).apply(ctx)
+    await flush()
+    // Trailing slash trimmed; the configured prefix wins over the page base.
+    expect(calls).toContain('/dsh/api/auth/me')
+    expect(sections).toHaveLength(1)
+    expect(sections[0]!.options.id).toBe('users')
+  })
 })
 
 /** Expand function-typed component elements in place (the h() stub does not invoke them). */

@@ -454,6 +454,8 @@ interface PageOptions {
   subtitle: string
   fields: string
   script: string
+  /** DSH 挂载前缀（如 '/dsh'），注入页面全局供请求使用；'' 表示站点根。 */
+  basePath?: string
 }
 
 /** Shared page shell: dark DSH story pane + light form pane. */
@@ -500,6 +502,7 @@ function renderPage(opts: PageOptions): string {
       </div>
     </section>
   </main>
+  <script>window.__DSH_LOGIN_BASE__=${JSON.stringify(opts.basePath ?? '')};</script>
   <script>${opts.script}</script>
   <script>${BOARD_JS}</script>
 </body>
@@ -507,11 +510,12 @@ function renderPage(opts: PageOptions): string {
 }
 
 /** Login page: username + password, POSTs {username, password}. */
-export function renderLoginPage(): string {
+export function renderLoginPage(basePath = ''): string {
   return renderPage({
     title: 'DSH 登录',
     heading: '登录 DSH',
     subtitle: '多用户网关：每人独立会话，权限各归其位。',
+    basePath,
     fields: `
         <div class="field">
           <input type="text" name="username" id="username" placeholder="用户名"
@@ -523,6 +527,27 @@ export function renderLoginPage(): string {
         </div>
         <button type="submit" id="submit">登录</button>`,
     script: `
+    // DSH 可能挂载在子路径下（如 https://host/dsh/）：优先用服务端注入的
+    // 全局前缀 window.__DSH_LOGIN_BASE__，未配置时再按页面基址解析。
+    function apiUrl(path) {
+      var rel = path.replace(/^\\//, '');
+      var prefix = '';
+      try {
+        var configured = window.__DSH_LOGIN_BASE__;
+        if (typeof configured === 'string' && configured !== '' && configured !== '/') prefix = configured.replace(/\\/+$/, '');
+      } catch (err) { prefix = ''; }
+      if (prefix !== '') return prefix + '/' + rel;
+      try { return new URL(rel, document.baseURI).href } catch (err) { return path }
+    }
+    function homeUrl() {
+      var prefix = '';
+      try {
+        var configured = window.__DSH_LOGIN_BASE__;
+        if (typeof configured === 'string' && configured !== '' && configured !== '/') prefix = configured.replace(/\\/+$/, '');
+      } catch (err) { prefix = ''; }
+      if (prefix !== '') return prefix + '/';
+      try { return new URL('./', document.baseURI).href } catch (err) { return '/' }
+    }
     var form = document.getElementById('authForm');
     var username = document.getElementById('username');
     var password = document.getElementById('password');
@@ -535,7 +560,7 @@ export function renderLoginPage(): string {
       submit.disabled = true;
       submit.textContent = '验证中…';
       try {
-        var res = await fetch('/api/auth/login', {
+        var res = await fetch(apiUrl('/api/auth/login'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: username.value, password: password.value }),
@@ -543,7 +568,7 @@ export function renderLoginPage(): string {
         var data = null;
         try { data = await res.json(); } catch (err) { data = null; }
         if (res.ok) {
-          window.location = '/';
+          window.location = homeUrl();
         } else if (data && data.redirectUrl) {
           // 外部身份模式下接口失败时后端给出登录页地址，由浏览器完成跳转。
           // 不用 302 直接响应 fetch：fetch 会自动跟随并把 POST 改成 GET。
@@ -570,11 +595,12 @@ export function renderLoginPage(): string {
 }
 
 /** First-time setup page: creates the admin account via {username, password}. */
-export function renderSetupPage(): string {
+export function renderSetupPage(basePath = ''): string {
   return renderPage({
     title: 'DSH 初始化',
     heading: '初始化 DSH',
     subtitle: '创建第一个账户，它将自动成为管理员。',
+    basePath,
     fields: `
         <div class="field">
           <input type="text" name="username" id="username" placeholder="用户名"
@@ -590,6 +616,26 @@ export function renderSetupPage(): string {
         </div>
         <button type="submit" id="submit">创建账户</button>`,
     script: `
+    // 同登录页：优先用服务端注入的全局前缀，未配置时按页面基址解析。
+    function apiUrl(path) {
+      var rel = path.replace(/^\\//, '');
+      var prefix = '';
+      try {
+        var configured = window.__DSH_LOGIN_BASE__;
+        if (typeof configured === 'string' && configured !== '' && configured !== '/') prefix = configured.replace(/\\/+$/, '');
+      } catch (err) { prefix = ''; }
+      if (prefix !== '') return prefix + '/' + rel;
+      try { return new URL(rel, document.baseURI).href } catch (err) { return path }
+    }
+    function homeUrl() {
+      var prefix = '';
+      try {
+        var configured = window.__DSH_LOGIN_BASE__;
+        if (typeof configured === 'string' && configured !== '' && configured !== '/') prefix = configured.replace(/\\/+$/, '');
+      } catch (err) { prefix = ''; }
+      if (prefix !== '') return prefix + '/';
+      try { return new URL('./', document.baseURI).href } catch (err) { return '/' }
+    }
     var form = document.getElementById('authForm');
     var username = document.getElementById('username');
     var pw = document.getElementById('password');
@@ -617,13 +663,13 @@ export function renderSetupPage(): string {
       submit.disabled = true;
       submit.textContent = '创建中…';
       try {
-        var res = await fetch('/api/auth/setup', {
+        var res = await fetch(apiUrl('/api/auth/setup'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: username.value, password: pw.value }),
         });
         if (res.ok) {
-          window.location = '/';
+          window.location = homeUrl();
         } else if (res.status === 403) {
           error.textContent = '初始化已完成，请直接登录';
         } else if (res.status === 400) {

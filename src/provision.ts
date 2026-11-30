@@ -26,8 +26,8 @@
  * (api-proxy-workspace.spec.ts): only `workspaceId` groups a session into a
  * workspace's sessionIds; `cwd` alone leaves it ungrouped.
  */
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, realpath, stat } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import type { OwnershipIndex } from './ownership.ts'
 
 /**
@@ -52,6 +52,37 @@ interface WorkspaceRecord {
 /** Minimal durable workspace registry surface used by provisioning. */
 export interface WorkspaceRegistryLike {
   create(path: string, title?: string): Promise<WorkspaceRecord>
+  /** Durable registry lookup, used on refresh to notice a deleted registration. */
+  get?(id: string): WorkspaceRecord | undefined
+  /** Ordered registry snapshot, used when the remembered id is unavailable. */
+  list?(): readonly WorkspaceRecord[]
+}
+
+/** 路径比较：Windows 忽略盘符/分隔符大小写，POSIX 保持精确。 */
+function samePath(left: string, right: string): boolean {
+  const normal = (value: string): string => {
+    const trimmed = value.replace(/[\\/]+$/, '')
+    return process.platform === 'win32' ? trimmed.replace(/\\/g, '/').toLowerCase() : trimmed
+  }
+  return normal(left) === normal(right)
+}
+
+/** 目录是否存在且确实是目录；任何读取异常都按“不可用”处理。 */
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** 尽量取得规范路径，便于与 workspaceRegistry 中 realpath 规范化的路径比较。 */
+async function canonicalPath(path: string): Promise<string> {
+  try {
+    return await realpath(path)
+  } catch {
+    return path
+  }
 }
 
 export interface ProvisionDeps {
@@ -104,8 +135,58 @@ export class DefaultWorkspaceProvisioner {
   private readonly done = new Set<string>()
   /** Workspaces already registered but not yet seeded with a session, by username. */
   private readonly pending = new Map<string, string>()
+  /** Successfully provisioned workspace id per username, for refresh-time checks. */
+  private readonly workspaces = new Map<string, string>()
 
   constructor(private readonly deps: ProvisionDeps) {}
+
+  /** Absolute per-user sandbox path (kept in one place so every check agrees). */
+  private workspaceDir(username: string): string {
+    return resolve(join(this.deps.workspaceRoot, sandboxSegment(username)))
+  }
+
+  /**
+   * 页面刷新时调用：复查当前用户的默认工作区是否仍然可用。目录被删、或
+   * 某个用户的工作区注册被删除时，清掉一次性缓存后重新创建/注册并播种会话；
+   * 目录和注册都还在时复用 `ensure` 的幂等语义，不会重复建工作区。
+   * 所有检查都是 best-effort：读注册失败不会阻断页面，后续 /api 请求仍会重试。
+   */
+  async ensureOnRefresh(user: { username: string; isAdmin: boolean }): Promise<void> {
+    if (user.isAdmin) return
+    if (this.deps.enabled !== undefined && !this.deps.enabled()) {
+      this.done.delete(user.username)
+      return
+    }
+    const dir = this.workspaceDir(user.username)
+    const dirExists = await isDirectory(dir)
+    const registry = this.deps.workspaceRegistry ?? this.deps.getRegistry?.()
+    let registrationMissing = false
+    if (registry !== undefined) {
+      const remembered = this.workspaces.get(user.username) ?? this.pending.get(user.username)
+      if (remembered !== undefined && typeof registry.get === 'function') {
+        try {
+          registrationMissing = registry.get(remembered) === undefined
+        } catch {
+          registrationMissing = false
+        }
+      }
+      if (!registrationMissing && typeof registry.list === 'function') {
+        try {
+          const canonical = dirExists ? await canonicalPath(dir) : dir
+          const rows = registry.list()
+          registrationMissing = !rows.some(row => samePath(row.path, dir) || samePath(row.path, canonical))
+        } catch {
+          registrationMissing = false
+        }
+      }
+    }
+    if (!dirExists || registrationMissing) {
+      this.done.delete(user.username)
+      this.pending.delete(user.username)
+      this.workspaces.delete(user.username)
+    }
+    await this.ensure(user)
+  }
 
   /**
    * Ensure `user` has a default workspace+sandbox. A no-op for admins and
@@ -140,7 +221,7 @@ export class DefaultWorkspaceProvisioner {
     // from an earlier partial attempt so a retry never double-registers.
     let workspaceId = this.pending.get(username)
     if (workspaceId === undefined) {
-      const dir = join(this.deps.workspaceRoot, sandboxSegment(username))
+      const dir = this.workspaceDir(username)
       await mkdir(dir, { recursive: true })
       const workspace = await registry.create(dir, this.deps.title ?? username)
       workspaceId = workspace.id
@@ -167,5 +248,6 @@ export class DefaultWorkspaceProvisioner {
     }
     this.deps.ownership.record(res.result.value.sessionId, username)
     this.pending.delete(username)
+    this.workspaces.set(username, workspaceId)
   }
 }

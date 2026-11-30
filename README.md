@@ -175,7 +175,10 @@ and restores local user-store verification.
 | `DSH_LOGIN_AUTH_API_ADMIN_ROLES` | `authApiAdminRoles` | comma-separated; empty clears |
 | `DSH_LOGIN_AUTH_API_COOKIE_MODE` | `authApiCookieMode` | default `true`; `true/false`, `1/0`, `yes/no`, `on/off` |
 | `DSH_LOGIN_AUTH_API_CHECK_METHOD` | `authApiCheckMethod` | cookie-mode method |
+| `DSH_LOGIN_AUTH_API_REALTIME_CHECK` | `authApiRealtimeCheck` | default `true`; refresh isAdmin from the API on every index render |
+| `DSH_LOGIN_AUTH_API_FAIL_CLOSED` | `authApiFailClosed` | default `true`; API failure degrades to an ordinary user |
 | `DSH_LOGIN_LOGIN_REDIRECT_URL` | `loginRedirectUrl` | failure redirect target; default `http://localhost:5173/databuff/`; empty = built-in `/login` |
+| `DSH_LOGIN_WEB_BASE_PATH` | `webBasePath` | mount prefix such as `/dsh`; empty = site root. When set, pages carry `window.__DSH_LOGIN_BASE__` and every client request and login redirect is prefixed |
 
 ### Cookie mode (embedded in an external system, no login page)
 

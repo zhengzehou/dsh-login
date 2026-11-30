@@ -20,7 +20,7 @@ var Config = z.object({
   quietDenials: z.boolean().default(true),
   apiBridgeAuth: z.boolean().default(true),
   uiRoleGate: z.boolean().default(true),
-  authApiUrl: z.string().default("http://localhost:5173/webapi/api/v1/dsh/auth/status"),
+  authApiUrl: z.string().default(""),
   authApiMethod: z.string().default("POST"),
   authApiToken: z.string().default(""),
   authApiForwardHeaders: z.array(String).default([]),
@@ -28,9 +28,12 @@ var Config = z.object({
   authApiUserField: z.string().default("username"),
   authApiAdminField: z.string().default("isAdmin"),
   authApiAdminRoles: z.array(String).default(["admin"]),
-  loginRedirectUrl: z.string().default("http://localhost:5173/databuff/"),
+  loginRedirectUrl: z.string().default(""),
   authApiCookieMode: z.boolean().default(true),
-  authApiCheckMethod: z.string().default("GET")
+  authApiCheckMethod: z.string().default("GET"),
+  authApiRealtimeCheck: z.boolean().default(true),
+  authApiFailClosed: z.boolean().default(true),
+  webBasePath: z.string().default("")
 });
 
 // src/session.ts
@@ -594,7 +597,7 @@ async function applyWithRetry(compat, enabled, publicBaseUrl, attempts = 60, del
     const result = await compat.apply(enabled, publicBaseUrl);
     if (result === "ok") return "ok";
     last = result;
-    await new Promise((resolve2) => setTimeout(resolve2, delayMs));
+    await new Promise((resolve3) => setTimeout(resolve3, delayMs));
   }
   return last;
 }
@@ -653,6 +656,36 @@ async function serveStatic(pathname, res, distRoot, distIndex, authorizeIndex, r
   }
   res.writeHead(200, { "content-type": type });
   res.end(body);
+}
+
+// src/mount-path.ts
+var PREFIX_HEADER = "x-forwarded-prefix";
+function normalizeBasePath(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed === "/") return "";
+  if (!trimmed.startsWith("/") || trimmed.includes("..")) return "";
+  return trimmed.replace(/\/+$/, "");
+}
+function mountPrefix(req, configuredBasePath = "") {
+  const configured = normalizeBasePath(configuredBasePath);
+  if (configured !== "") return configured;
+  const raw = req.headers[PREFIX_HEADER];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string") return "";
+  return normalizeBasePath(value);
+}
+function loginPath(req, configuredBasePath = "") {
+  return `${mountPrefix(req, configuredBasePath)}/login`;
+}
+function withBasePathVar(html, basePath) {
+  const prefix = normalizeBasePath(basePath);
+  const script = `<script>try{window.__DSH_LOGIN_BASE__=${JSON.stringify(prefix)}}catch(e){}</script>`;
+  const headEnd = html.indexOf("</head>");
+  if (headEnd >= 0) return html.slice(0, headEnd) + script + html.slice(headEnd);
+  const bodyEnd = html.indexOf("</body>");
+  if (bodyEnd >= 0) return html.slice(0, bodyEnd) + script + html.slice(bodyEnd);
+  return script + html;
 }
 
 // src/auth.ts
@@ -1490,7 +1523,7 @@ function createGatewayHandler(ctx, config, store, identity, deps = {}) {
     }
     if (session === void 0) {
       const configured = config.loginRedirectUrl;
-      const location = configured === void 0 || configured === "" ? "/login" : configured;
+      const location = configured === void 0 || configured === "" ? loginPath(req, config.webBasePath) : configured;
       res.writeHead(302, { Location: location });
       res.end();
       return;
@@ -1498,8 +1531,53 @@ function createGatewayHandler(ctx, config, store, identity, deps = {}) {
     store.cleanup();
     const rawPath = new URL(req.url ?? "/", "http://x").pathname;
     const pagePeer = admitted ?? (token === void 0 ? void 0 : identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin }));
-    const baseRender = config.uiRoleGate && !session.isAdmin ? async () => applyUiGate(await renderIndex(pagePeer)) : async () => renderIndex(pagePeer);
-    const render = async () => withAdminLocalStorageFlag(await baseRender(), session.isAdmin);
+    let refreshedPeer = void 0;
+    const refresh = async () => {
+      if (!config.authApiRealtimeCheck || !config.authApiCookieMode || deps.external === void 0) return;
+      let fresh;
+      try {
+        const identityFromApi = await fetchExternalSession(
+          req.headers,
+          { ...deps.external, method: config.authApiCheckMethod },
+          deps.fetchImpl,
+          originFromRequest(req.headers, serverProtocol)
+        );
+        if (deps.users !== void 0) {
+          const registered = await deps.users.upsertExternal(identityFromApi.username, identityFromApi.isAdmin).catch(() => void 0);
+          if (registered === void 0) return;
+        }
+        fresh = { username: identityFromApi.username, isAdmin: identityFromApi.isAdmin };
+      } catch {
+        if (config.authApiFailClosed) fresh = { username: session.user, isAdmin: false };
+        else return;
+      }
+      if (fresh === void 0) return;
+      const changed = fresh.username !== session.user || fresh.isAdmin !== session.isAdmin;
+      if (!changed) return;
+      store.revoke(token);
+      const created = store.create(fresh.username, fresh.isAdmin);
+      res.setHeader("Set-Cookie", buildCookieHeader(created.token, config.sessionTtl));
+      token = created.token;
+      session = created;
+      if (admitted === void 0 && token !== void 0) {
+        refreshedPeer = identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin });
+      }
+    };
+    const render = async () => {
+      await refresh();
+      if (deps.provisioner !== void 0) {
+        try {
+          await deps.provisioner.ensureOnRefresh({ username: session.user, isAdmin: session.isAdmin });
+        } catch {
+        }
+      }
+      const renderPeer = refreshedPeer ?? pagePeer;
+      const body = config.uiRoleGate && !session.isAdmin ? await applyUiGate(await renderIndex(renderPeer)) : await renderIndex(renderPeer);
+      return withBasePathVar(
+        withAdminLocalStorageFlag(body, session.isAdmin),
+        mountPrefix(req, config.webBasePath)
+      );
+    };
     await serveStatic(
       decodeURIComponent(rawPath),
       res,
@@ -2399,8 +2477,29 @@ function isJsonBody(headers) {
 }
 
 // src/provision.ts
-import { mkdir as mkdir5 } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { mkdir as mkdir5, realpath, stat } from "node:fs/promises";
+import { join as join2, resolve as resolve2 } from "node:path";
+function samePath(left, right) {
+  const normal = (value) => {
+    const trimmed = value.replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? trimmed.replace(/\\/g, "/").toLowerCase() : trimmed;
+  };
+  return normal(left) === normal(right);
+}
+async function isDirectory(path) {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+async function canonicalPath(path) {
+  try {
+    return await realpath(path);
+  } catch {
+    return path;
+  }
+}
 function sandboxSegment(username) {
   return username.split(/[/\\]/).join("_").replace(/\.\.+/g, "_").replace(/^\.+/, "_").replace(/[^A-Za-z0-9._-]/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "").slice(0, 96) || "user";
 }
@@ -2412,6 +2511,54 @@ var DefaultWorkspaceProvisioner = class {
   done = /* @__PURE__ */ new Set();
   /** Workspaces already registered but not yet seeded with a session, by username. */
   pending = /* @__PURE__ */ new Map();
+  /** Successfully provisioned workspace id per username, for refresh-time checks. */
+  workspaces = /* @__PURE__ */ new Map();
+  /** Absolute per-user sandbox path (kept in one place so every check agrees). */
+  workspaceDir(username) {
+    return resolve2(join2(this.deps.workspaceRoot, sandboxSegment(username)));
+  }
+  /**
+   * 页面刷新时调用：复查当前用户的默认工作区是否仍然可用。目录被删、或
+   * 某个用户的工作区注册被删除时，清掉一次性缓存后重新创建/注册并播种会话；
+   * 目录和注册都还在时复用 `ensure` 的幂等语义，不会重复建工作区。
+   * 所有检查都是 best-effort：读注册失败不会阻断页面，后续 /api 请求仍会重试。
+   */
+  async ensureOnRefresh(user) {
+    if (user.isAdmin) return;
+    if (this.deps.enabled !== void 0 && !this.deps.enabled()) {
+      this.done.delete(user.username);
+      return;
+    }
+    const dir = this.workspaceDir(user.username);
+    const dirExists = await isDirectory(dir);
+    const registry = this.deps.workspaceRegistry ?? this.deps.getRegistry?.();
+    let registrationMissing = false;
+    if (registry !== void 0) {
+      const remembered = this.workspaces.get(user.username) ?? this.pending.get(user.username);
+      if (remembered !== void 0 && typeof registry.get === "function") {
+        try {
+          registrationMissing = registry.get(remembered) === void 0;
+        } catch {
+          registrationMissing = false;
+        }
+      }
+      if (!registrationMissing && typeof registry.list === "function") {
+        try {
+          const canonical = dirExists ? await canonicalPath(dir) : dir;
+          const rows = registry.list();
+          registrationMissing = !rows.some((row) => samePath(row.path, dir) || samePath(row.path, canonical));
+        } catch {
+          registrationMissing = false;
+        }
+      }
+    }
+    if (!dirExists || registrationMissing) {
+      this.done.delete(user.username);
+      this.pending.delete(user.username);
+      this.workspaces.delete(user.username);
+    }
+    await this.ensure(user);
+  }
   /**
    * Ensure `user` has a default workspace+sandbox. A no-op for admins and
    * for users already provisioned this run; skipped (without marking done)
@@ -2439,7 +2586,7 @@ var DefaultWorkspaceProvisioner = class {
   async provision(username, registry) {
     let workspaceId = this.pending.get(username);
     if (workspaceId === void 0) {
-      const dir = join2(this.deps.workspaceRoot, sandboxSegment(username));
+      const dir = this.workspaceDir(username);
       await mkdir5(dir, { recursive: true });
       const workspace = await registry.create(dir, this.deps.title ?? username);
       workspaceId = workspace.id;
@@ -2457,6 +2604,7 @@ var DefaultWorkspaceProvisioner = class {
     }
     this.deps.ownership.record(res.result.value.sessionId, username);
     this.pending.delete(username);
+    this.workspaces.set(username, workspaceId);
   }
 };
 
@@ -2625,12 +2773,12 @@ function createLogoutHandler(store) {
     res.end();
   };
 }
-function createLogoutRedirectHandler(store) {
+function createLogoutRedirectHandler(store, basePath = "") {
   return async (req, res) => {
     const token = extractSessionToken(req.headers.cookie);
     if (token !== void 0) store.revoke(token);
     res.setHeader("Set-Cookie", buildClearCookieHeader());
-    res.writeHead(302, { Location: "/login" });
+    res.writeHead(302, { Location: loginPath(req, basePath) });
     res.end();
   };
 }
@@ -3342,16 +3490,18 @@ function renderPage(opts) {
       </div>
     </section>
   </main>
+  <script>window.__DSH_LOGIN_BASE__=${JSON.stringify(opts.basePath ?? "")};</script>
   <script>${opts.script}</script>
   <script>${BOARD_JS}</script>
 </body>
 </html>`;
 }
-function renderLoginPage() {
+function renderLoginPage(basePath = "") {
   return renderPage({
     title: "DSH \u767B\u5F55",
     heading: "\u767B\u5F55 DSH",
     subtitle: "\u591A\u7528\u6237\u7F51\u5173\uFF1A\u6BCF\u4EBA\u72EC\u7ACB\u4F1A\u8BDD\uFF0C\u6743\u9650\u5404\u5F52\u5176\u4F4D\u3002",
+    basePath,
     fields: `
         <div class="field">
           <input type="text" name="username" id="username" placeholder="\u7528\u6237\u540D"
@@ -3363,6 +3513,27 @@ function renderLoginPage() {
         </div>
         <button type="submit" id="submit">\u767B\u5F55</button>`,
     script: `
+    // DSH \u53EF\u80FD\u6302\u8F7D\u5728\u5B50\u8DEF\u5F84\u4E0B\uFF08\u5982 https://host/dsh/\uFF09\uFF1A\u4F18\u5148\u7528\u670D\u52A1\u7AEF\u6CE8\u5165\u7684
+    // \u5168\u5C40\u524D\u7F00 window.__DSH_LOGIN_BASE__\uFF0C\u672A\u914D\u7F6E\u65F6\u518D\u6309\u9875\u9762\u57FA\u5740\u89E3\u6790\u3002
+    function apiUrl(path) {
+      var rel = path.replace(/^\\//, '');
+      var prefix = '';
+      try {
+        var configured = window.__DSH_LOGIN_BASE__;
+        if (typeof configured === 'string' && configured !== '' && configured !== '/') prefix = configured.replace(/\\/+$/, '');
+      } catch (err) { prefix = ''; }
+      if (prefix !== '') return prefix + '/' + rel;
+      try { return new URL(rel, document.baseURI).href } catch (err) { return path }
+    }
+    function homeUrl() {
+      var prefix = '';
+      try {
+        var configured = window.__DSH_LOGIN_BASE__;
+        if (typeof configured === 'string' && configured !== '' && configured !== '/') prefix = configured.replace(/\\/+$/, '');
+      } catch (err) { prefix = ''; }
+      if (prefix !== '') return prefix + '/';
+      try { return new URL('./', document.baseURI).href } catch (err) { return '/' }
+    }
     var form = document.getElementById('authForm');
     var username = document.getElementById('username');
     var password = document.getElementById('password');
@@ -3375,7 +3546,7 @@ function renderLoginPage() {
       submit.disabled = true;
       submit.textContent = '\u9A8C\u8BC1\u4E2D\u2026';
       try {
-        var res = await fetch('/api/auth/login', {
+        var res = await fetch(apiUrl('/api/auth/login'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: username.value, password: password.value }),
@@ -3383,7 +3554,7 @@ function renderLoginPage() {
         var data = null;
         try { data = await res.json(); } catch (err) { data = null; }
         if (res.ok) {
-          window.location = '/';
+          window.location = homeUrl();
         } else if (data && data.redirectUrl) {
           // \u5916\u90E8\u8EAB\u4EFD\u6A21\u5F0F\u4E0B\u63A5\u53E3\u5931\u8D25\u65F6\u540E\u7AEF\u7ED9\u51FA\u767B\u5F55\u9875\u5730\u5740\uFF0C\u7531\u6D4F\u89C8\u5668\u5B8C\u6210\u8DF3\u8F6C\u3002
           // \u4E0D\u7528 302 \u76F4\u63A5\u54CD\u5E94 fetch\uFF1Afetch \u4F1A\u81EA\u52A8\u8DDF\u968F\u5E76\u628A POST \u6539\u6210 GET\u3002
@@ -3408,11 +3579,12 @@ function renderLoginPage() {
     });`
   });
 }
-function renderSetupPage() {
+function renderSetupPage(basePath = "") {
   return renderPage({
     title: "DSH \u521D\u59CB\u5316",
     heading: "\u521D\u59CB\u5316 DSH",
     subtitle: "\u521B\u5EFA\u7B2C\u4E00\u4E2A\u8D26\u6237\uFF0C\u5B83\u5C06\u81EA\u52A8\u6210\u4E3A\u7BA1\u7406\u5458\u3002",
+    basePath,
     fields: `
         <div class="field">
           <input type="text" name="username" id="username" placeholder="\u7528\u6237\u540D"
@@ -3428,6 +3600,26 @@ function renderSetupPage() {
         </div>
         <button type="submit" id="submit">\u521B\u5EFA\u8D26\u6237</button>`,
     script: `
+    // \u540C\u767B\u5F55\u9875\uFF1A\u4F18\u5148\u7528\u670D\u52A1\u7AEF\u6CE8\u5165\u7684\u5168\u5C40\u524D\u7F00\uFF0C\u672A\u914D\u7F6E\u65F6\u6309\u9875\u9762\u57FA\u5740\u89E3\u6790\u3002
+    function apiUrl(path) {
+      var rel = path.replace(/^\\//, '');
+      var prefix = '';
+      try {
+        var configured = window.__DSH_LOGIN_BASE__;
+        if (typeof configured === 'string' && configured !== '' && configured !== '/') prefix = configured.replace(/\\/+$/, '');
+      } catch (err) { prefix = ''; }
+      if (prefix !== '') return prefix + '/' + rel;
+      try { return new URL(rel, document.baseURI).href } catch (err) { return path }
+    }
+    function homeUrl() {
+      var prefix = '';
+      try {
+        var configured = window.__DSH_LOGIN_BASE__;
+        if (typeof configured === 'string' && configured !== '' && configured !== '/') prefix = configured.replace(/\\/+$/, '');
+      } catch (err) { prefix = ''; }
+      if (prefix !== '') return prefix + '/';
+      try { return new URL('./', document.baseURI).href } catch (err) { return '/' }
+    }
     var form = document.getElementById('authForm');
     var username = document.getElementById('username');
     var pw = document.getElementById('password');
@@ -3455,13 +3647,13 @@ function renderSetupPage() {
       submit.disabled = true;
       submit.textContent = '\u521B\u5EFA\u4E2D\u2026';
       try {
-        var res = await fetch('/api/auth/setup', {
+        var res = await fetch(apiUrl('/api/auth/setup'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: username.value, password: pw.value }),
         });
         if (res.ok) {
-          window.location = '/';
+          window.location = homeUrl();
         } else if (res.status === 403) {
           error.textContent = '\u521D\u59CB\u5316\u5DF2\u5B8C\u6210\uFF0C\u8BF7\u76F4\u63A5\u767B\u5F55';
         } else if (res.status === 400) {
@@ -3560,7 +3752,10 @@ var ENV_KEYS = {
   authApiAdminRoles: "DSH_LOGIN_AUTH_API_ADMIN_ROLES",
   authApiCookieMode: "DSH_LOGIN_AUTH_API_COOKIE_MODE",
   authApiCheckMethod: "DSH_LOGIN_AUTH_API_CHECK_METHOD",
-  loginRedirectUrl: "DSH_LOGIN_LOGIN_REDIRECT_URL"
+  authApiRealtimeCheck: "DSH_LOGIN_AUTH_API_REALTIME_CHECK",
+  authApiFailClosed: "DSH_LOGIN_AUTH_API_FAIL_CLOSED",
+  loginRedirectUrl: "DSH_LOGIN_LOGIN_REDIRECT_URL",
+  webBasePath: "DSH_LOGIN_WEB_BASE_PATH"
 };
 function text(env, key, trim = false) {
   const value = env[key];
@@ -3598,7 +3793,10 @@ function applyEnvOverrides(config, env = process.env) {
     authApiAdminRoles: list(env, ENV_KEYS.authApiAdminRoles, config.authApiAdminRoles),
     authApiCookieMode: bool(env, ENV_KEYS.authApiCookieMode, config.authApiCookieMode),
     authApiCheckMethod: text(env, ENV_KEYS.authApiCheckMethod, true) ?? config.authApiCheckMethod,
-    loginRedirectUrl: text(env, ENV_KEYS.loginRedirectUrl, true) ?? config.loginRedirectUrl
+    authApiRealtimeCheck: bool(env, ENV_KEYS.authApiRealtimeCheck, config.authApiRealtimeCheck),
+    authApiFailClosed: bool(env, ENV_KEYS.authApiFailClosed, config.authApiFailClosed),
+    loginRedirectUrl: text(env, ENV_KEYS.loginRedirectUrl, true) ?? config.loginRedirectUrl,
+    webBasePath: text(env, ENV_KEYS.webBasePath, true) ?? config.webBasePath
   };
 }
 
@@ -3708,14 +3906,16 @@ function apply(ctx, rawConfig) {
     // (otherwise the webserver answers 503 before the cookie check runs).
     // rc.5 lines ignore the field.
     auth: "anonymous",
-    handler: async (_req, res) => {
-      const html = externalAuth === void 0 && await users.isEmpty() ? renderSetupPage() : renderLoginPage();
+    handler: async (req, res) => {
+      const basePath = mountPrefix(req, config.webBasePath);
+      const html = externalAuth === void 0 && await users.isEmpty() ? renderSetupPage(basePath) : renderLoginPage(basePath);
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(html);
     }
   };
   const identity = createWebIdentity(ctx, store);
   const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity, {
+    provisioner,
     external: externalAuth,
     hosts,
     autoTrust: config.autoTrustHosts,
@@ -3744,7 +3944,7 @@ function apply(ctx, rawConfig) {
     kind: "exact",
     path: "/logout",
     auth: "anonymous",
-    handler: createLogoutRedirectHandler(store)
+    handler: createLogoutRedirectHandler(store, config.webBasePath)
   }), "dsh-login: /logout");
   for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50) })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: "anonymous" }), `dsh-login: ${route.path}`);

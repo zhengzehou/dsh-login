@@ -74,6 +74,9 @@ const config: Config = {
   loginRedirectUrl: '',
   authApiCookieMode: false,
   authApiCheckMethod: 'GET',
+  authApiRealtimeCheck: false,
+  authApiFailClosed: true,
+  webBasePath: '',
 }
 
 const externalConfig: ExternalAuthConfig = {
@@ -98,8 +101,30 @@ describe('gateway handler', () => {
     expect(res.headers.get('location')).toBe('/login')
   })
 
-  it('redirects unauthenticated requests to the configured login page', { timeout: 60_000 }, async () => {
+  it('honours X-Forwarded-Prefix on the built-in login redirect (sub-path mount)', { timeout: 60_000 }, async () => {
+    // Published under /dsh/ with a prefix-stripping proxy: an absolute
+    // '/login' would land on the site root, outside the plugin.
     const { ctx, port } = await bootServer()
+    const store = new SessionStore(3600)
+    const handler = createGatewayHandler(ctx, config, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { 'x-forwarded-prefix': '/dsh' } })
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe('/dsh/login')
+  })
+
+  it('ignores a malformed X-Forwarded-Prefix and keeps /login', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const store = new SessionStore(3600)
+    const handler = createGatewayHandler(ctx, config, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    for (const value of ['https://evil.example.com', '/../etc', '   ']) {
+      const res = await request(port, '/', { headers: { 'x-forwarded-prefix': value } })
+      expect(res.headers.get('location')).toBe('/login')
+    }
+  })
+
+  it('redirects unauthenticated requests to the configured login page', { timeout: 60_000 }, async () => {    const { ctx, port } = await bootServer()
     const store = new SessionStore(3600)
     const handler = createGatewayHandler(ctx, { ...config, loginRedirectUrl: 'https://sso.example.com/login' }, store)
     ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
@@ -124,6 +149,38 @@ describe('gateway handler', () => {
     })
     expect(res.status).toBe(200)
     expect(res.body).toContain('shell')
+  })
+
+  it('rechecks the current user workspace only when the index document is rendered', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><body>shell</body></html>')
+    await writeFile(join(dist, 'asset.js'), 'console.log("asset")')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', false)
+    const checked: Array<{ username: string; isAdmin: boolean }> = []
+    const handler = createGatewayHandler(ctx, { ...config, distIndex }, store, undefined, {
+      provisioner: {
+        async ensureOnRefresh(user) {
+          checked.push({ ...user })
+        },
+      },
+    })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+
+    const asset = await request(port, '/asset.js', {
+      headers: { Cookie: `dsh_session=${session.token}` },
+    })
+    expect(asset.status).toBe(200)
+    expect(checked).toHaveLength(0)
+
+    const index = await request(port, '/', {
+      headers: { Cookie: `dsh_session=${session.token}` },
+    })
+    expect(index.status).toBe(200)
+    expect(checked).toEqual([{ username: 'alice', isAdmin: false }])
   })
 
   it('redirects to /login when cookie is invalid', { timeout: 60_000 }, async () => {
@@ -321,6 +378,97 @@ describe('gateway handler', () => {
     expect(seenUrl).toBe(`http://127.0.0.1:${String(port)}/webapi/api/v1/dsh/auth/status`)
   })
 
+  it('refreshes an admin session to a normal user from the live API response', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', true) // 缓存里是管理员
+    let calls = 0
+    const fetchImpl: FetchLike = async () => {
+      calls++
+      return new Response(JSON.stringify({ username: 'alice', isAdmin: false }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      })
+    }
+    const cfg = { ...config, distIndex, authApiCookieMode: true, authApiRealtimeCheck: true }
+    const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.status).toBe(200)
+    expect(calls).toBe(1) // 页面刷新时确实调了接口
+    // 浏览器标记被清掉，不再写 zmzAdmin
+    expect(res.body).toContain('localStorage.removeItem("dsh_admin")')
+    expect(res.body).not.toContain('localStorage.setItem("dsh_admin"')
+    // 换发了新 token，旧 token 已失效
+    expect(store.verify(session.token)).toBeUndefined()
+    const setCookie = res.headers.get('set-cookie') ?? ''
+    expect(setCookie).toContain('dsh_session=')
+    const token = setCookie.split(';')[0].split('=')[1]
+    expect(token).not.toBe(session.token)
+    expect(store.verify(token)).toMatchObject({ user: 'alice', isAdmin: false })
+  })
+
+  it('degrades an admin session to a normal user when the live API fails (fail-closed)', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', true)
+    const fetchImpl: FetchLike = async () => { throw new Error('network down') }
+    const cfg = { ...config, distIndex, authApiCookieMode: true, authApiRealtimeCheck: true, authApiFailClosed: true }
+    const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.status).toBe(200)
+    expect(res.body).toContain('localStorage.removeItem("dsh_admin")')
+    const setCookie = res.headers.get('set-cookie') ?? ''
+    const token = setCookie.split(';')[0].split('=')[1]
+    expect(store.verify(token)).toMatchObject({ user: 'alice', isAdmin: false })
+  })
+
+  it('keeps the cached role when the live API fails and fail-closed is off', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', true)
+    const fetchImpl: FetchLike = async () => { throw new Error('network down') }
+    const cfg = { ...config, distIndex, authApiCookieMode: true, authApiRealtimeCheck: true, authApiFailClosed: false }
+    const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.status).toBe(200)
+    expect(res.body).toContain('localStorage.setItem("dsh_admin"')
+    expect(store.verify(session.token)).toMatchObject({ user: 'alice', isAdmin: true })
+    expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('does not call the API on page render when realtime check is off', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', true)
+    let calls = 0
+    const fetchImpl: FetchLike = async () => { calls++; return new Response('{}', { status: 200 }) }
+    const cfg = { ...config, distIndex, authApiCookieMode: true, authApiRealtimeCheck: false }
+    const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.status).toBe(200)
+    expect(calls).toBe(0)
+    expect(store.verify(session.token)).toMatchObject({ user: 'alice', isAdmin: true })
+  })
+
   it('redirects to the configured login page when the cookie check says not logged in', { timeout: 60_000 }, async () => {
     const { ctx, port } = await bootServer()
     const store = new SessionStore(3600)
@@ -369,6 +517,89 @@ describe('withAdminLocalStorageFlag', () => {
 
   it('prefixes a fragment without head or body', () => {
     expect(withAdminLocalStorageFlag('shell', true).startsWith('<script>')).toBe(true)
+  })
+})
+
+describe('webBasePath (mount prefix global)', () => {
+  it('injects window.__DSH_LOGIN_BASE__ from config.webBasePath', async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist-prefix')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', false)
+    const cfg = { ...config, distIndex, webBasePath: '/dsh' }
+    const handler = createGatewayHandler(ctx, cfg, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.status).toBe(200)
+    expect(res.body).toContain('window.__DSH_LOGIN_BASE__="/dsh"')
+  })
+
+  it('injects an empty prefix when webBasePath is unset (site root)', async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist-prefix-empty')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', false)
+    const handler = createGatewayHandler(ctx, { ...config, distIndex }, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.body).toContain('window.__DSH_LOGIN_BASE__=""')
+  })
+
+  it('injects the X-Forwarded-Prefix when webBasePath is unset', async () => {
+    // The proxy normally strips the mount before forwarding, so the plugin
+    // cannot see /dsh on the request path. When the proxy publishes it as the
+    // standard X-Forwarded-Prefix header the injected page global must carry it
+    // too, otherwise the client half still calls /api/auth/me at the site root.
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist-prefix-fwd')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', false)
+    const handler = createGatewayHandler(ctx, { ...config, distIndex }, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', {
+      headers: { Cookie: `dsh_session=${session.token}`, 'x-forwarded-prefix': '/dsh' },
+    })
+    expect(res.status).toBe(200)
+    expect(res.body).toContain('window.__DSH_LOGIN_BASE__="/dsh"')
+  })
+
+  it('uses the configured prefix for the login redirect, ahead of X-Forwarded-Prefix', async () => {
+    const { ctx, port } = await bootServer()
+    const store = new SessionStore(3600)
+    const handler = createGatewayHandler(ctx, { ...config, webBasePath: '/dsh' }, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { 'x-forwarded-prefix': '/other' } })
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe('/dsh/login')
+  })
+
+  it('normalizes trailing slashes on the configured prefix', async () => {
+    const { ctx, port } = await bootServer()
+    const store = new SessionStore(3600)
+    const handler = createGatewayHandler(ctx, { ...config, webBasePath: '/dsh/' }, store)
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/')
+    expect(res.headers.get('location')).toBe('/dsh/login')
+  })
+
+  it('ignores malformed configured prefixes and falls back to /login', { timeout: 60_000 }, async () => {
+    for (const value of ['dsh', 'https://evil.example.com', '/../etc']) {
+      const { ctx, port } = await bootServer()
+      const store = new SessionStore(3600)
+      const handler = createGatewayHandler(ctx, { ...config, webBasePath: value }, store)
+      ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+      const res = await request(port, '/')
+      expect(res.headers.get('location')).toBe('/login')
+    }
   })
 })
 

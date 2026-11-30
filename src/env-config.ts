@@ -22,7 +22,10 @@ export const ENV_KEYS = {
   authApiAdminRoles: 'DSH_LOGIN_AUTH_API_ADMIN_ROLES',
   authApiCookieMode: 'DSH_LOGIN_AUTH_API_COOKIE_MODE',
   authApiCheckMethod: 'DSH_LOGIN_AUTH_API_CHECK_METHOD',
+  authApiRealtimeCheck: 'DSH_LOGIN_AUTH_API_REALTIME_CHECK',
+  authApiFailClosed: 'DSH_LOGIN_AUTH_API_FAIL_CLOSED',
   loginRedirectUrl: 'DSH_LOGIN_LOGIN_REDIRECT_URL',
+  webBasePath: 'DSH_LOGIN_WEB_BASE_PATH',
 } as const
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -74,6 +77,9 @@ export function applyEnvOverrides(config: Config, env: Env = process.env): Confi
     authApiAdminRoles: list(env, ENV_KEYS.authApiAdminRoles, config.authApiAdminRoles),
     authApiCookieMode: bool(env, ENV_KEYS.authApiCookieMode, config.authApiCookieMode),
     authApiCheckMethod: text(env, ENV_KEYS.authApiCheckMethod, true) ?? config.authApiCheckMethod,
+    authApiRealtimeCheck: bool(env, ENV_KEYS.authApiRealtimeCheck, config.authApiRealtimeCheck),
+    authApiFailClosed: bool(env, ENV_KEYS.authApiFailClosed, config.authApiFailClosed),
     loginRedirectUrl: text(env, ENV_KEYS.loginRedirectUrl, true) ?? config.loginRedirectUrl,
+    webBasePath: text(env, ENV_KEYS.webBasePath, true) ?? config.webBasePath,
   }
 }

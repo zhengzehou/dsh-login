@@ -29,6 +29,9 @@ const base: Config = {
   loginRedirectUrl: '/login',
   authApiCookieMode: false,
   authApiCheckMethod: 'GET',
+  authApiRealtimeCheck: true,
+  authApiFailClosed: true,
+  webBasePath: '',
 }
 
 describe('applyEnvOverrides', () => {
@@ -79,5 +82,20 @@ describe('applyEnvOverrides', () => {
     expect(applyEnvOverrides(base, { [ENV_KEYS.authApiCookieMode]: 'maybe' }).authApiCookieMode).toBe(false)
     expect(applyEnvOverrides(base, { [ENV_KEYS.authApiCookieMode]: 'off' }).authApiCookieMode).toBe(false)
     expect(applyEnvOverrides({ ...base, authApiCookieMode: true }, { [ENV_KEYS.authApiCookieMode]: 'no' }).authApiCookieMode).toBe(false)
+  })
+
+  it('overrides realtime role check and fail-closed policy', () => {
+    const result = applyEnvOverrides(base, {
+      [ENV_KEYS.authApiRealtimeCheck]: 'OFF',
+      [ENV_KEYS.authApiFailClosed]: 'false',
+    })
+    expect(result.authApiRealtimeCheck).toBe(false)
+    expect(result.authApiFailClosed).toBe(false)
+    const enabled = applyEnvOverrides(base, {
+      [ENV_KEYS.authApiRealtimeCheck]: 'yes',
+      [ENV_KEYS.authApiFailClosed]: '1',
+    })
+    expect(enabled.authApiRealtimeCheck).toBe(true)
+    expect(enabled.authApiFailClosed).toBe(true)
   })
 })

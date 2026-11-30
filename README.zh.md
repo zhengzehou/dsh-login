@@ -148,7 +148,10 @@ authApiCheckMethod: 'GET'                              # Cookie 模式的校验�
 | `DSH_LOGIN_AUTH_API_ADMIN_ROLES` | `authApiAdminRoles` | 逗号分隔；空串 = 清空 |
 | `DSH_LOGIN_AUTH_API_COOKIE_MODE` | `authApiCookieMode` | 默认 `true`；`true/false`、`1/0`、`yes/no`、`on/off` |
 | `DSH_LOGIN_AUTH_API_CHECK_METHOD` | `authApiCheckMethod` | Cookie 模式方法（GET/POST） |
+| `DSH_LOGIN_AUTH_API_REALTIME_CHECK` | `authApiRealtimeCheck` | 默认 `true`；每次渲染 index 都用外部接口刷新 isAdmin |
+| `DSH_LOGIN_AUTH_API_FAIL_CLOSED` | `authApiFailClosed` | 默认 `true`；接口失败一律按普通用户 |
 | `DSH_LOGIN_LOGIN_REDIRECT_URL` | `loginRedirectUrl` | 失败跳转地址，默认 `http://localhost:5173/databuff/`；空串 = 内置 `/login` |
+| `DSH_LOGIN_WEB_BASE_PATH` | `webBasePath` | DSH 挂载前缀，如 `/dsh`；空串 = 站点根路径。非空时页面注入 `window.__DSH_LOGIN_BASE__`，所有客户端请求与登录跳转自动带前缀 |
 
 ### Cookie 模式（外部系统嵌入，不走登录界面）
 

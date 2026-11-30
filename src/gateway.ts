@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { serveStatic } from './serve-static.ts'
+import { loginPath, mountPrefix, withBasePathVar } from './mount-path.ts'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { SessionStore } from './session.ts'
 import { buildCookieHeader, extractSessionToken } from './auth.ts'
@@ -228,6 +229,10 @@ function createAuthorizeIndex(ctx: Context): (req: IncomingMessage, res: ServerR
 
 /** 网关的外部身份依赖；Cookie 模式（authApiCookieMode）下生效。 */
 export interface GatewayExternalDeps {
+  /** 页面刷新时复查当前用户默认工作区的目录/注册是否仍然存在。 */
+  provisioner?: {
+    ensureOnRefresh(user: { username: string; isAdmin: boolean }): Promise<void>
+  } | undefined
   /** 外部接口配置，与 /api/auth/login 共用同一份。 */
   external?: ExternalAuthConfig | undefined
   /** 自动信任成功校验请求的 Host（与登录接口同一套注册表）。 */
@@ -308,9 +313,11 @@ export function createGatewayHandler(
     }
     if (session === undefined) {
       // 配置了指定登录页时直接跳过去（可以是同域路径，也可以是外部 SSO 站点）；
-      // 未配置时保持原来的内置 /login。
+      // 未配置时保持原来的内置 /login。子路径部署（如反代挂在 /dsh/）下，
+      // 代理通常剥掉前缀再转发，服务端看不到挂载点，只能靠标准的
+      // X-Forwarded-Prefix 头补回前缀，否则浏览器会跳到站点根而不是插件。
       const configured = config.loginRedirectUrl
-      const location = configured === undefined || configured === '' ? '/login' : configured
+      const location = configured === undefined || configured === '' ? loginPath(req, config.webBasePath) : configured
       res.writeHead(302, { Location: location })
       res.end()
       return
@@ -327,18 +334,78 @@ export function createGatewayHandler(
         ? undefined
         : identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin })
     )
+    // 页面级实时角色校验：render 回调只在 index 文档触发（静态资源不走这里），
+    // 所以每次打开/刷新页面都用外部接口的最新结果刷新 isAdmin。身份变化时换发
+    // 新 token，让 web-auth 的 peer 缓存与 admit shadow 的 wrap 缓存按新 token
+    // 重建，工作区过滤守卫随即按新角色生效。
+    // 注意：此处 session/token/pagePeer 已在上面算好；实时刷新成功后要更新局部
+    // 变量并重算 peer，否则 index 注入与 UI gate 仍用旧角色。
+    let refreshedPeer: unknown = undefined
+    const refresh = async (): Promise<void> => {
+      if (!config.authApiRealtimeCheck || !config.authApiCookieMode || deps.external === undefined) return
+      let fresh: { username: string; isAdmin: boolean } | undefined
+      try {
+        const identityFromApi = await fetchExternalSession(
+          req.headers,
+          { ...deps.external, method: config.authApiCheckMethod },
+          deps.fetchImpl,
+          originFromRequest(req.headers, serverProtocol),
+        )
+        if (deps.users !== undefined) {
+          const registered = await deps.users.upsertExternal(identityFromApi.username, identityFromApi.isAdmin).catch(() => undefined)
+          if (registered === undefined) return // 本地禁用账号：不刷新，沿用当前会话
+        }
+        fresh = { username: identityFromApi.username, isAdmin: identityFromApi.isAdmin }
+      } catch {
+        // 接口不可达：按 authApiFailClosed 决定降级策略。
+        if (config.authApiFailClosed) fresh = { username: session.user, isAdmin: false }
+        else return
+      }
+      if (fresh === undefined) return
+      const changed = fresh.username !== session.user || fresh.isAdmin !== session.isAdmin
+      if (!changed) return
+      // 撤销旧 token 并签发新会话：peer 缓存按 token 键控，换 token 即失效。
+      store.revoke(token)
+      const created = store.create(fresh.username, fresh.isAdmin)
+      res.setHeader('Set-Cookie', buildCookieHeader(created.token, config.sessionTtl))
+      token = created.token
+      session = created
+      // 重算页面 peer：让 index-inject 看到的新身份与会话一致。
+      if (admitted === undefined && token !== undefined) {
+        refreshedPeer = identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin })
+      }
+    }
+
     // Whole-UI role gating (config.uiRoleGate): an ordinary user's index
     // ships with the admin-only client bundles removed from the boot graph,
     // so their shell never activates those plugins. renderIndex is invoked
     // by serveStatic only for the index document, and the session was just
     // verified above, so the per-request closure sees the live identity.
     // Admins (and deployments with the gate off) get the unmodified render.
-    const baseRender = config.uiRoleGate && !session.isAdmin
-      ? async (): Promise<string> => applyUiGate(await renderIndex(pagePeer))
-      : async (): Promise<string> => renderIndex(pagePeer)
-    // 外部校验结果已经落在 session.isAdmin 上；把管理员标记同步给浏览器，
-    // 普通用户则清掉可能残留的旧标记。注入放在 UI gate 之后，避免被门控改写。
-    const render = async (): Promise<string> => withAdminLocalStorageFlag(await baseRender(), session.isAdmin)
+    const render = async (): Promise<string> => {
+      await refresh()
+      // 只在 index 文档渲染时复查用户工作区：目录或工作区注册被删除后，
+      // 页面刷新即重新创建/注册并播种会话，不需要用户手动清 Cookie 或发 /api 请求。
+      if (deps.provisioner !== undefined) {
+        try {
+          await deps.provisioner.ensureOnRefresh({ username: session.user, isAdmin: session.isAdmin })
+        } catch {
+          // best-effort：工作区恢复失败不影响页面渲染，后续 /api 请求仍会重试。
+        }
+      }
+      const renderPeer = refreshedPeer ?? pagePeer
+      const body = config.uiRoleGate && !session.isAdmin
+        ? await applyUiGate(await renderIndex(renderPeer))
+        : await renderIndex(renderPeer)
+      // 外部校验结果已经落在 session.isAdmin 上；把管理员标记同步给浏览器，
+      // 普通用户则清掉可能残留的旧标记。注入放在 UI gate 之后，避免被门控改写。
+      // 挂载前缀同源解析：配置优先，其次反向代理的 X-Forwarded-Prefix，
+      // 这样未显式配置 webBasePath 时页面仍能拿到正确前缀。
+      return withBasePathVar(
+        withAdminLocalStorageFlag(body, session.isAdmin),
+        mountPrefix(req, config.webBasePath),
+      )
+    }
     await serveStatic(
       decodeURIComponent(rawPath),
       res,

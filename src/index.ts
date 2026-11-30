@@ -24,6 +24,7 @@ import { DefaultWorkspaceProvisioner, type WorkspaceRegistryLike } from './provi
 import { createHostSessionApi, createHostSessionSource, tryGetService } from './host-session-access.ts'
 import { probeOwnedSessionIds } from './bridge-list-filter.ts'
 import { createLoginHandler, createLogoutHandler, createLogoutRedirectHandler, createSetupHandler } from './login-api.ts'
+import { mountPrefix } from './mount-path.ts'
 import type { ExternalAuthConfig } from './external-auth.ts'
 import { createAdminRoutes } from './admin-api.ts'
 import { renderLoginPage, renderSetupPage } from './login-page.ts'
@@ -216,10 +217,15 @@ export function apply(ctx: Context, rawConfig: Config): void {
     // (otherwise the webserver answers 503 before the cookie check runs).
     // rc.5 lines ignore the field.
     auth: 'anonymous',
-    handler: async (_req, res) => {
+    handler: async (req, res) => {
       // 外部模式下没有本地用户库，只渲染登录表单；本地模式首次使用仍显示
       // 初始化设密表单。setup 接口本身在外部模式下也会返回 403。
-      const html = (externalAuth === undefined && await users.isEmpty()) ? renderSetupPage() : renderLoginPage()
+      // 挂载前缀同源解析（配置 → X-Forwarded-Prefix），登录页表单才能把
+      // 请求发回插件而不是站点根。
+      const basePath = mountPrefix(req, config.webBasePath)
+      const html = (externalAuth === undefined && await users.isEmpty())
+        ? renderSetupPage(basePath)
+        : renderLoginPage(basePath)
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(html)
     },
@@ -230,6 +236,7 @@ export function apply(ctx: Context, rawConfig: Config): void {
   // `connection.authentication` below.
   const identity = createWebIdentity(ctx, store)
   const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity, {
+    provisioner,
     external: externalAuth,
     hosts,
     autoTrust: config.autoTrustHosts,
@@ -261,7 +268,7 @@ export function apply(ctx: Context, rawConfig: Config): void {
     kind: 'exact',
     path: '/logout',
     auth: 'anonymous',
-    handler: createLogoutRedirectHandler(store),
+    handler: createLogoutRedirectHandler(store, config.webBasePath),
   }), 'dsh-login: /logout')
   for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50) })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: 'anonymous' }), `dsh-login: ${route.path}`)

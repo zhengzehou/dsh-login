@@ -35,7 +35,8 @@ export interface Config {
    * src/workspace-setting.ts). Each user's sandbox lives under
    * workspaceRoot/<username>; a blank starter session is seeded there so the
    * workspace is immediately visible in workspace.list (which only shows
-   * workspaces holding that user's sessions). */
+   * workspaces holding that user's sessions). On every page refresh the plugin
+   * rechecks the directory and registration, recreating them when deleted. */
   defaultWorkspace: boolean
   /** Filesystem root that holds each user's default-workspace sandbox. Empty
    * resolves to `<dshHome>/workspaces`. Only used when defaultWorkspace is on. */
@@ -134,6 +135,24 @@ export interface Config {
   authApiCookieMode: boolean
   /** Cookie 模式下校验接口的 HTTP 方法（GET 默认，凭证只在 Cookie 中）。 */
   authApiCheckMethod: string
+  /**
+   * 页面级实时角色校验（默认开启）。已有本地会话时，每次渲染 index 页面仍调用
+   * 外部接口刷新 isAdmin；角色变化时换发会话 token 让 peer 身份缓存失效。
+   * 关闭后退回"仅无会话时校验一次"的缓存语义。
+   */
+  authApiRealtimeCheck: boolean
+  /**
+   * 实时校验失败时的降级策略（默认 true）。true=一律按普通用户（isAdmin=false），
+   * false=沿用会话里已缓存的角色。接口不可达时 true 更安全。
+   */
+  authApiFailClosed: boolean
+  /**
+   * DSH 在反向代理下的挂载前缀，如 `/dsh`（默认空串=站点根路径）。
+   * 非空时插件会把它作为全局变量注入页面（window.__DSH_LOGIN_BASE__），
+   * 客户端所有 /api 请求与登录跳转都自动加上该前缀，避免部署在子路径时
+   * 请求打到代理根而拿不到插件路由。值必须以 / 开头，末尾斜杠会被去掉。
+   */
+  webBasePath: string
 }
 
 export const Config: z<Config> = z.object({
@@ -163,4 +182,7 @@ export const Config: z<Config> = z.object({
   loginRedirectUrl: z.string().default(''),
   authApiCookieMode: z.boolean().default(true),
   authApiCheckMethod: z.string().default('GET'),
+  authApiRealtimeCheck: z.boolean().default(true),
+  authApiFailClosed: z.boolean().default(true),
+  webBasePath: z.string().default(''),
 })

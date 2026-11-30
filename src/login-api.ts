@@ -18,6 +18,7 @@ import type { ExternalAuthConfig, FetchLike } from './external-auth.ts'
 import { fetchExternalIdentity, originFromRequest } from './external-auth.ts'
 import { readBody, sendJson } from './http-json.ts'
 import { buildCookieHeader, buildClearCookieHeader, extractSessionToken } from './auth.ts'
+import { loginPath } from './mount-path.ts'
 
 /** Shared dependencies for the login/setup handlers. */
 export interface LoginDeps {
@@ -147,12 +148,12 @@ export function createLogoutHandler(store: SessionStore): WebRoute['handler'] {
  * the cookie, and redirect to /login. A convenience twin of the POST route
  * so a plain link can log the user out.
  */
-export function createLogoutRedirectHandler(store: SessionStore): WebRoute['handler'] {
+export function createLogoutRedirectHandler(store: SessionStore, basePath = ''): WebRoute['handler'] {
   return async (req: IncomingMessage, res: ServerResponse) => {
     const token = extractSessionToken(req.headers.cookie)
     if (token !== undefined) store.revoke(token)
     res.setHeader('Set-Cookie', buildClearCookieHeader())
-    res.writeHead(302, { Location: '/login' })
+    res.writeHead(302, { Location: loginPath(req, basePath) })
     res.end()
   }
 }

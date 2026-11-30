@@ -304,13 +304,85 @@ function (require) {
   }
 
   // ---- same-origin admin API helpers ----
+  /**
+   * Mount prefix configured by the gateway into the index document
+   * (window.__DSH_LOGIN_BASE__), e.g. '/dsh' when DSH is published under a
+   * sub-path. '' means "not configured" (fall back to page-derived prefix).
+   */
+  function configuredBasePath() {
+    try {
+      return normalizePrefix(window.__DSH_LOGIN_BASE__)
+    } catch (err) {
+      return ''
+    }
+  }
+
+  /** Normalize a mount prefix to '' (site root) or '/seg[/seg...]'. */
+  function normalizePrefix(value) {
+    if (typeof value !== 'string') return ''
+    var trimmed = value.trim()
+    if (trimmed === '' || trimmed === '/') return ''
+    if (trimmed.charAt(0) !== '/' || trimmed.indexOf('..') >= 0) return ''
+    return trimmed.replace(/\/+$/, '')
+  }
+
+  /** First path segment of a pathname as a prefix ('' when there is none). */
+  function firstSegment(pathname) {
+    var seg = String(pathname || '').split('/')[1] || ''
+    return seg === '' ? '' : '/' + seg
+  }
+
+  /**
+   * Candidate mount prefixes in preference order: the injected global, then
+   * the first segment of location.pathname, then the first segment of
+   * document.baseURI, then the site root.
+   *
+   * DSH is often published under a sub-path (https://host/dsh/) while the
+   * browser URL lacks the trailing slash, in which case document.baseURI
+   * collapses to https://host/ and a relative '/api/...' escapes the mount and
+   * is answered by the reverse proxy instead of the plugin — fetchMe() then
+   * never sees isAdmin and the admin-only 用户管理 entry is never registered.
+   * location.pathname still carries the first segment, so keep it as a source.
+   */
+  function basePathCandidates() {
+    var list = []
+    function push(value) {
+      var prefix = normalizePrefix(value)
+      if (list.indexOf(prefix) < 0) list.push(prefix)
+    }
+    var configured = configuredBasePath()
+    if (configured !== '') list.push(configured)
+    try { push(firstSegment(location.pathname)) } catch (err) { /* ignore */ }
+    try { push(firstSegment(new URL(document.baseURI).pathname)) } catch (err) { /* ignore */ }
+    if (list.indexOf('') < 0) list.push('')
+    return list
+  }
+
+  // Prefix that actually answered /api/auth/me; null until proven.
+  var resolvedBasePath = null
+
+  /** Best-known mount prefix ('' = site root). */
+  function basePath() {
+    return resolvedBasePath === null ? basePathCandidates()[0] : resolvedBasePath
+  }
+
+  /** Join the mount prefix with an absolute API path. */
+  function urlWithPrefix(prefix, path) {
+    var relative = path.replace(/^\//, '')
+    return prefix === '' ? '/' + relative : prefix + '/' + relative
+  }
+
+  function apiUrl(path) {
+    return urlWithPrefix(basePath(), path)
+  }
+
   async function api(path, method, body) {
     var init = { method: method }
     if (body !== undefined) {
       init.headers = { 'Content-Type': 'application/json' }
       init.body = JSON.stringify(body)
     }
-    var res = await fetch(path, init)
+    var res = await fetch(apiUrl(path), init)
     var text = await res.text()
     var data = null
     try { data = text.length > 0 ? JSON.parse(text) : null } catch (err) { /* not JSON */ }
@@ -322,22 +394,34 @@ function (require) {
   }
 
   async function fetchMe() {
-    try {
-      // Bounded probe: a stalled connection must not hold the plugin (and
-      // with it the whole boot activation audit) open indefinitely.
-      var res = await fetch('/api/auth/me', { signal: AbortSignal.timeout(15000) })
-      if (!res.ok) return undefined
-      var me = await res.json()
-      if (me === null || typeof me !== 'object' || typeof me.username !== 'string') return undefined
-      return me
-    } catch (err) {
-      return undefined
+    var candidates = basePathCandidates()
+    var tried = []
+    for (var i = 0; i < candidates.length; i += 1) {
+      var url = urlWithPrefix(candidates[i], '/api/auth/me')
+      tried.push(url)
+      try {
+        // Bounded probe: a stalled connection must not hold the plugin (and
+        // with it the whole boot activation audit) open indefinitely.
+        var res = await fetch(url, { signal: AbortSignal.timeout(15000) })
+        if (!res.ok) continue
+        var me = await res.json()
+        if (me === null || typeof me !== 'object' || typeof me.username !== 'string') continue
+        // Remember the prefix that worked so every later call stays on it.
+        resolvedBasePath = candidates[i]
+        return me
+      } catch (err) {
+        // Network error / timeout: fall through to the next candidate.
+      }
     }
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn('[dsh-login] /api/auth/me unreachable; tried ' + tried.join(', '))
+    }
+    return undefined
   }
 
   function logout() {
-    void fetch('/api/auth/logout', { method: 'POST' }).catch(function () {}).finally(function () {
-      window.location.assign('/login')
+    void fetch(apiUrl('/api/auth/logout'), { method: 'POST' }).catch(function () {}).finally(function () {
+      window.location.assign(apiUrl('/login'))
     })
   }
 
