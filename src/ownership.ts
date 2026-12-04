@@ -1,6 +1,13 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { LoginDatabaseState, LoginStateValues } from './database-state.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    dshLoginOwnership: OwnershipIndex
+  }
+}
 
 /** Debounce window for coalescing disk writes (ms). */
 const SAVE_DEBOUNCE_MS = 200
@@ -15,6 +22,8 @@ export class OwnershipIndex {
   private readonly map = new Map<string, string>()
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private saving: Promise<void> = Promise.resolve()
+  private sharedState: LoginDatabaseState | undefined
+  private unsubscribeState: (() => void) | undefined
 
   constructor(private readonly filePath: string) {
     // Fail-closed load: unreadable or corrupt file starts empty — sessions
@@ -32,7 +41,8 @@ export class OwnershipIndex {
 
   record(sessionId: string, username: string): void {
     this.map.set(sessionId, username)
-    this.scheduleSave()
+    if (this.sharedState !== undefined) this.sharedState.set('ownership', sessionId, username)
+    else this.scheduleSave()
   }
 
   lookup(sessionId: string): string | undefined {
@@ -52,8 +62,22 @@ export class OwnershipIndex {
     return [...this.map.entries()]
   }
 
+  /** Snapshot used to seed shared database state during a backend switch. */
+  snapshot(): LoginStateValues {
+    return Object.fromEntries(this.map)
+  }
+
+  /** Make the shared database authoritative, retaining file state as migration input. */
+  attachSharedState(state: LoginDatabaseState): void {
+    this.unsubscribeState?.()
+    this.sharedState = state
+    this.replaceFromState(state.read('ownership'))
+    this.unsubscribeState = state.subscribe('ownership', values => this.replaceFromState(values))
+  }
+
   /** Force the pending save; resolves when the file write settled. */
   async flush(): Promise<void> {
+    if (this.sharedState !== undefined) return this.sharedState.flush()
     if (this.saveTimer !== undefined) {
       clearTimeout(this.saveTimer)
       this.saveTimer = undefined
@@ -62,8 +86,15 @@ export class OwnershipIndex {
     await this.writeNow()
   }
 
+  private replaceFromState(values: LoginStateValues): void {
+    this.map.clear()
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value === 'string') this.map.set(key, value)
+    }
+  }
+
   private scheduleSave(): void {
-    if (this.saveTimer !== undefined) return
+    if (this.sharedState !== undefined || this.saveTimer !== undefined) return
     this.saveTimer = setTimeout(() => {
       this.saveTimer = undefined
       this.saving = this.writeNow()

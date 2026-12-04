@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { LoginDatabaseState, LoginStateValues } from './database-state.ts'
 
 /** One created login session: token, owning user, and expiry timestamps. */
 export interface Session {
@@ -31,6 +32,8 @@ export class SessionStore {
   private readonly store = new Map<string, Session>()
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private saving: Promise<void> = Promise.resolve()
+  private sharedState: LoginDatabaseState | undefined
+  private unsubscribeState: (() => void) | undefined
 
   constructor(
     private readonly ttlSeconds: number,
@@ -45,7 +48,7 @@ export class SessionStore {
     const createdAt = Date.now()
     const session: Session = { token, user, isAdmin, createdAt, expiresAt: createdAt + this.ttlSeconds * 1000 }
     this.store.set(token, session)
-    this.scheduleSave()
+    this.persistSet(token, session)
     return session
   }
 
@@ -56,7 +59,7 @@ export class SessionStore {
     if (session === undefined) return undefined
     if (Date.now() > session.expiresAt) {
       this.store.delete(token)
-      this.scheduleSave()
+      this.persistDelete(token)
       return undefined
     }
     return session
@@ -64,7 +67,7 @@ export class SessionStore {
 
   /** Remove a session. Revoking an unknown token is a no-op. */
   revoke(token: string): void {
-    if (this.store.delete(token)) this.scheduleSave()
+    if (this.store.delete(token)) this.persistDelete(token)
   }
 
   /**
@@ -79,7 +82,13 @@ export class SessionStore {
         removed++
       }
     }
-    if (removed > 0) this.scheduleSave()
+    if (removed > 0) {
+      if (this.sharedState !== undefined) {
+        this.sharedState.removeWhere('sessions', value => isSession(value) && value.user === user)
+      } else {
+        this.scheduleSave()
+      }
+    }
     return removed
   }
 
@@ -90,40 +99,73 @@ export class SessionStore {
   onlineCounts(): Map<string, number> {
     const counts = new Map<string, number>()
     const now = Date.now()
-    let swept = false
+    const expired: string[] = []
     for (const [token, session] of this.store) {
       if (now > session.expiresAt) {
         this.store.delete(token)
-        swept = true
+        expired.push(token)
         continue
       }
       counts.set(session.user, (counts.get(session.user) ?? 0) + 1)
     }
-    if (swept) this.scheduleSave()
+    for (const token of expired) this.persistDelete(token)
     return counts
   }
 
   /** Remove all expired sessions. */
   cleanup(): void {
     const now = Date.now()
-    let swept = false
+    const expired: string[] = []
     for (const [token, session] of this.store) {
       if (now > session.expiresAt) {
         this.store.delete(token)
-        swept = true
+        expired.push(token)
       }
     }
-    if (swept) this.scheduleSave()
+    for (const token of expired) this.persistDelete(token)
   }
 
   /** Force the pending save; resolves when the queued write settled (teardown). */
   async flush(): Promise<void> {
+    if (this.sharedState !== undefined) return this.sharedState.flush()
     if (this.saveTimer !== undefined) {
       clearTimeout(this.saveTimer)
       this.saveTimer = undefined
     }
     await this.saving
     await this.writeNow()
+  }
+
+  /** Snapshot used to seed shared database state during a backend switch. */
+  snapshot(): LoginStateValues {
+    return Object.fromEntries(this.store)
+  }
+
+  /** Make the shared database authoritative, retaining the file-loaded state only as migration input. */
+  attachSharedState(state: LoginDatabaseState): void {
+    this.unsubscribeState?.()
+    this.sharedState = state
+    this.replaceFromState(state.read('sessions'))
+    this.unsubscribeState = state.subscribe('sessions', values => this.replaceFromState(values))
+  }
+
+  private replaceFromState(values: LoginStateValues): void {
+    this.store.clear()
+    const now = Date.now()
+    for (const [key, value] of Object.entries(values)) {
+      if (!isSession(value) || value.token !== key || now > value.expiresAt) continue
+      this.store.set(key, value)
+    }
+  }
+
+  private persistSet(token: string, session: Session): void {
+    if (this.sharedState !== undefined) this.sharedState.set('sessions', token, session)
+    else this.scheduleSave()
+  }
+
+  private persistDelete(token: string): void {
+    if (this.sharedState !== undefined) this.sharedState.delete('sessions', token)
+    else this.scheduleSave()
   }
 
   private load(): void {
@@ -144,7 +186,7 @@ export class SessionStore {
   }
 
   private scheduleSave(): void {
-    if (this.filePath === undefined || this.saveTimer !== undefined) return
+    if (this.sharedState !== undefined || this.filePath === undefined || this.saveTimer !== undefined) return
     this.saveTimer = setTimeout(() => {
       this.saveTimer = undefined
       this.saving = this.writeNow()
@@ -158,4 +200,15 @@ export class SessionStore {
       await writeFile(this.filePath, `${JSON.stringify([...this.store.values()])}\n`, { encoding: 'utf8', mode: 0o600 })
     } catch { /* persistence is best-effort; memory stays authoritative */ }
   }
+
+}
+
+function isSession(value: unknown): value is Session {
+  if (typeof value !== 'object' || value === null) return false
+  const session = value as Partial<Session>
+  return typeof session.token === 'string'
+    && typeof session.user === 'string'
+    && typeof session.isAdmin === 'boolean'
+    && typeof session.createdAt === 'number'
+    && typeof session.expiresAt === 'number'
 }

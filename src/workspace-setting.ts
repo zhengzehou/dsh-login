@@ -9,4 +9,8 @@
 import { BooleanSetting } from './boolean-setting.ts'
 
 /** Persisted runtime flag backing the "默认用户工作空间" toggle. */
-export class DefaultWorkspaceSetting extends BooleanSetting {}
+export class DefaultWorkspaceSetting extends BooleanSetting {
+  constructor(filePath: string, initial: boolean) {
+    super(filePath, initial, 'default-workspace')
+  }
+}

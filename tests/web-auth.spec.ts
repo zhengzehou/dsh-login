@@ -10,7 +10,13 @@ import HttpServer from '@deepseek-ai/dsh-host-webserver'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import { MemoryCredentials } from './memory-credentials.ts'
 import * as DshLogin from '../src/index.ts'
-import { createWebIdentity, sessionFromHeaders, type ConnectionLike, type PeerScopeLike } from '../src/web-auth.ts'
+import {
+  createDshLoginAuthService,
+  createWebIdentity,
+  sessionFromHeaders,
+  type ConnectionLike,
+  type PeerScopeLike,
+} from '../src/web-auth.ts'
 import { peerUser } from '../src/dispatch-guard.ts'
 import { SessionStore } from '../src/session.ts'
 
@@ -73,6 +79,23 @@ describe('sessionFromHeaders', () => {
     expect(sessionFromHeaders(undefined, store)).toBeUndefined()
     expect(sessionFromHeaders({}, store)).toBeUndefined()
     expect(sessionFromHeaders({ cookie: 'dsh_session=nope' }, store)).toBeUndefined()
+  })
+})
+
+describe('dsh-login auth service', () => {
+  it('returns only the identity from a live server-verified session', () => {
+    const store = new SessionStore(3600)
+    const admin = store.create('root', true)
+    const user = store.create('alice', false)
+    const auth = createDshLoginAuthService(store)
+
+    expect(auth.authenticate({ cookie: `dsh_session=${admin.token}` }))
+      .toEqual({ username: 'root', isAdmin: true })
+    expect(auth.authenticate({ cookie: `dsh_session=${user.token}` }))
+      .toEqual({ username: 'alice', isAdmin: false })
+    expect(auth.authenticate({ cookie: 'dsh_session=invalid' })).toBeUndefined()
+    store.revoke(admin.token)
+    expect(auth.authenticate({ cookie: `dsh_session=${admin.token}` })).toBeUndefined()
   })
 })
 

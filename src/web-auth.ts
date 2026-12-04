@@ -37,6 +37,23 @@ import type { SessionStore } from './session.ts'
 /** Request headers as either the Fetch `Headers` or a node:http record. */
 export type HeaderSource = Headers | Readonly<Record<string, string | readonly string[] | undefined>>
 
+export const DSH_LOGIN_AUTH_SERVICE = 'dshLoginAuth'
+
+export interface DshLoginIdentity {
+  username: string
+  isAdmin: boolean
+}
+
+export interface DshLoginAuthService {
+  authenticate(headers: HeaderSource | undefined): DshLoginIdentity | undefined
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    dshLoginAuth: DshLoginAuthService
+  }
+}
+
 /** Minimal Peer surface this module creates and reads (a superset is fine). */
 export interface PeerScopeLike {
   readonly id: string
@@ -92,6 +109,14 @@ export function sessionFromHeaders(
   const session = store.verify(token)
   if (session === undefined) return undefined
   return { token, user: { username: session.user, isAdmin: session.isAdmin } }
+}
+
+export function createDshLoginAuthService(store: SessionStore): DshLoginAuthService {
+  return {
+    authenticate(headers) {
+      return sessionFromHeaders(headers, store)?.user
+    },
+  }
 }
 
 /**

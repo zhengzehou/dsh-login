@@ -18,6 +18,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { LoginDatabaseState, LoginStateValues } from './database-state.ts'
 
 /** Debounce window for coalescing disk writes (ms). */
 const SAVE_DEBOUNCE_MS = 200
@@ -70,6 +71,8 @@ export class TrustedHosts {
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   /** Tail of a single serialized write queue; writes never overlap. */
   private saving: Promise<void> = Promise.resolve()
+  private sharedState: LoginDatabaseState | undefined
+  private unsubscribeState: (() => void) | undefined
 
   constructor(private readonly filePath: string) {
     // Fail-closed load: unreadable/corrupt file starts empty; only entries
@@ -115,7 +118,7 @@ export class TrustedHosts {
     if (isLoopbackCanonical(c)) return false
     if (this.set.has(c)) return false
     this.set.add(c)
-    this.scheduleSave()
+    this.persistAdd(c)
     return true
   }
 
@@ -127,7 +130,7 @@ export class TrustedHosts {
     if (isLoopbackCanonical(c)) return false
     if (this.set.has(c)) return false
     this.set.add(c)
-    this.scheduleSave()
+    this.persistAdd(c)
     return true
   }
 
@@ -136,7 +139,10 @@ export class TrustedHosts {
     const c = canonicalAuthority(authority)
     const key = c ?? authority
     const existed = this.set.delete(key)
-    if (existed) this.scheduleSave()
+    if (existed) {
+      if (this.sharedState !== undefined) this.sharedState.delete('hosts', key)
+      else this.scheduleSave()
+    }
     return existed
   }
 
@@ -145,8 +151,22 @@ export class TrustedHosts {
     return [...this.set]
   }
 
+  /** Snapshot used to seed shared database state during a backend switch. */
+  snapshot(): LoginStateValues {
+    return Object.fromEntries([...this.set].map(host => [host, true]))
+  }
+
+  /** Make the shared database authoritative, retaining file state as migration input. */
+  attachSharedState(state: LoginDatabaseState): void {
+    this.unsubscribeState?.()
+    this.sharedState = state
+    this.replaceFromState(state.read('hosts'))
+    this.unsubscribeState = state.subscribe('hosts', values => this.replaceFromState(values))
+  }
+
   /** Force the pending save; resolves when the queued write settled. */
   async flush(): Promise<void> {
+    if (this.sharedState !== undefined) return this.sharedState.flush()
     if (this.saveTimer !== undefined) {
       clearTimeout(this.saveTimer)
       this.saveTimer = undefined
@@ -155,8 +175,22 @@ export class TrustedHosts {
     await this.saving
   }
 
+  private replaceFromState(values: LoginStateValues): void {
+    this.set.clear()
+    for (const [authority, enabled] of Object.entries(values)) {
+      if (enabled !== true) continue
+      const canonical = canonicalAuthority(authority)
+      if (canonical !== undefined) this.set.add(canonical)
+    }
+  }
+
+  private persistAdd(authority: string): void {
+    if (this.sharedState !== undefined) this.sharedState.set('hosts', authority, true)
+    else this.scheduleSave()
+  }
+
   private scheduleSave(): void {
-    if (this.saveTimer !== undefined) return
+    if (this.sharedState !== undefined || this.saveTimer !== undefined) return
     this.saveTimer = setTimeout(() => {
       this.saveTimer = undefined
       // Chain onto the tail so concurrent writes are serialized (an older

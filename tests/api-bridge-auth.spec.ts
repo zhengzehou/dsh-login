@@ -457,6 +457,7 @@ async function loadComposition(apiBridgeAuth: boolean): Promise<{ port: number }
   await context.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
   await context.loader.await()
   await context.plugin(MemoryCredentials)
+  await context.loader.await()
   return { port: context.webServer.port }
 }
 
@@ -516,10 +517,20 @@ describe('dsh-login /api bridge auth wall (full composition)', () => {
     await expect(result).resolves.toBe('bridged')
   })
 
-  it('publishes the ownership sidecar as the dshLoginOwnership service', { timeout: 60_000 }, async () => {
-    await loadComposition(true)
-    const ownership = (context as unknown as { get(key: string): unknown }).get('dshLoginOwnership')
+  it('publishes login and ownership services for dependent plugins', { timeout: 60_000 }, async () => {
+    const { port } = await loadComposition(true)
+    let ownership: unknown
+    let loginAuth: {
+      authenticate(headers: { cookie: string }): { username: string; isAdmin: boolean } | undefined
+    } | undefined
+    await context!.inject(['dshLoginAuth', 'dshLoginOwnership'], injected => {
+      ownership = injected.dshLoginOwnership
+      loginAuth = injected.dshLoginAuth
+    })
     expect(ownership).toBeDefined()
     expect((ownership as { lookup(id: string): string | undefined }).lookup('anything')).toBeUndefined()
+    expect(loginAuth).toBeDefined()
+    const cookie = await setupAdmin(port)
+    expect(loginAuth?.authenticate({ cookie })).toEqual({ username: 'root', isAdmin: true })
   })
 })

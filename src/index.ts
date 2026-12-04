@@ -1,6 +1,7 @@
 import { join } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context as CordisContext } from '@deepseek-ai/cordis'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import type { CredentialProvider } from '@deepseek-ai/dsh-credentials'
 // Type-only: pulls in the `connection/request` Events augmentation (DSH
 // ≥ 0.1.6-alpha.2) so the bridge wall below typechecks. Erased at build.
 import type {} from '@deepseek-ai/dsh-client-connection'
@@ -16,7 +17,15 @@ import { BooleanSetting } from './boolean-setting.ts'
 import { applyWithRetry, RemoteWebUiCompat, type RemoteWebUiCompatDeps } from './remote-web-ui-compat.ts'
 import { createGatewayHandler } from './gateway.ts'
 import { createRootRouteListener } from './root-route.ts'
-import { createWebIdentity, sessionFromHeaders, type ConnectionLike, type HeaderSource, type WebIdentity } from './web-auth.ts'
+import {
+  createDshLoginAuthService,
+  createWebIdentity,
+  DSH_LOGIN_AUTH_SERVICE,
+  sessionFromHeaders,
+  type ConnectionLike,
+  type HeaderSource,
+  type WebIdentity,
+} from './web-auth.ts'
 import { createApiBridgeAuth } from './api-bridge-auth.ts'
 import { installAdmitShadow, installDispatchShadows, type DispatchGuardDeps } from './dispatch-guard.ts'
 import { WIRE_SURFACE_DSH_VERSION } from './api-filter.ts'
@@ -32,12 +41,15 @@ import { provideWebRuntime, resolveDistIndex } from './web-runtime.ts'
 import { resolveDshHome } from './http-json.ts'
 import { deriveCapabilities } from './capabilities.ts'
 import { applyEnvOverrides } from './env-config.ts'
+import { LoginDatabaseState } from './database-state.ts'
+import { loadSharedWorkspaceRoot } from './shared-workspace.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'dsh-login'
 
 /** Hard dependencies: the web server and credentials services. */
 export const inject = ['webServer', 'credentials']
+export const provide = ['dshLoginOwnership', DSH_LOGIN_AUTH_SERVICE]
 
 export { ConfigSchema as Config }
 
@@ -131,7 +143,7 @@ function registerGatewayFallback(webServer: FallbackHost, handler: WebRoute['han
  * the shipped cordis.patch.yml disables) and serves the frontend dist
  * through the authenticated gateway.
  */
-export function apply(ctx: Context, rawConfig: Config): void {
+export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void> {
   // 环境变量覆盖 cordis.yml；只影响外部登录相关字段，其余行为不变。
   const config = applyEnvOverrides(rawConfig)
   if (!config.enabled) return
@@ -143,6 +155,8 @@ export function apply(ctx: Context, rawConfig: Config): void {
   const store = new SessionStore(config.sessionTtl, join(dataDir, 'sessions.json'))
   const users = new UserStore(ctx.credentials, credentialRef(`${config.password}_USERS`))
   const ownership = new OwnershipIndex(join(dataDir, 'ownership.json'))
+  ctx.provide('dshLoginOwnership', ownership)
+  ctx.provide(DSH_LOGIN_AUTH_SERVICE, createDshLoginAuthService(store))
   const hosts = new TrustedHosts(join(dataDir, 'trusted-hosts.json'))
   // Live + persisted "默认用户工作空间" toggle: starts from config.defaultWorkspace
   // (default on) and can be flipped by an admin at runtime from the settings
@@ -154,8 +168,34 @@ export function apply(ctx: Context, rawConfig: Config): void {
   // instead of remote-web-ui's device-pairing gate. No-op if remote-web-ui is
   // not installed. The toggle is settings-backed + hot-reloaded by that plugin,
   // so flipping it at runtime takes effect immediately and persists.
-  const remoteWebUiSetting = new BooleanSetting(join(dataDir, 'settings-remote-web-ui.json'), config.remoteWebUiCompat)
-  const sidebarSetting = new BooleanSetting(join(dataDir, 'settings-sidebar.json'), true)
+  const remoteWebUiSetting = new BooleanSetting(join(dataDir, 'settings-remote-web-ui.json'), config.remoteWebUiCompat, 'remote-web-ui')
+  const sidebarSetting = new BooleanSetting(join(dataDir, 'settings-sidebar.json'), true, 'sidebar')
+  let sharedState: LoginDatabaseState | undefined
+  const credentialProvider = ctx.credentials as CredentialProvider & { readonly name?: string }
+  if (credentialProvider.name === 'credentials-runtime') {
+    const logger = (ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+    sharedState = await LoginDatabaseState.open(credentialProvider, {
+      sessions: store.snapshot(),
+      ownership: ownership.snapshot(),
+      hosts: hosts.snapshot(),
+      settings: {
+        'default-workspace': defaultWorkspaceSetting.get(),
+        'remote-web-ui': remoteWebUiSetting.get(),
+        sidebar: sidebarSetting.get(),
+      },
+    }, (message, error) => {
+      const detail = error instanceof Error ? error.message : String(error)
+      const output = `${message}: ${detail}`
+      if (typeof logger?.warn === 'function') logger.warn(output)
+      else console.warn(output)
+    })
+    store.attachSharedState(sharedState)
+    ownership.attachSharedState(sharedState)
+    hosts.attachSharedState(sharedState)
+    defaultWorkspaceSetting.attachSharedState(sharedState)
+    remoteWebUiSetting.attachSharedState(sharedState)
+    sidebarSetting.attachSharedState(sharedState)
+  }
   const remoteWebUiCompat = new RemoteWebUiCompat({
     getSettings: () => ctx.get('settings') as unknown as ReturnType<RemoteWebUiCompatDeps['getSettings']>,
   })
@@ -195,7 +235,9 @@ export function apply(ctx: Context, rawConfig: Config): void {
   // service is guaranteed to be registered at dsh-login's apply time. It
   // reads the defaultWorkspace toggle live so the admin switch binds without
   // a restart.
-  const workspaceRoot = config.workspaceRoot === '' ? join(resolveDshHome(), 'workspaces') : config.workspaceRoot
+  const workspaceRoot = config.workspaceRoot === ''
+    ? (await loadSharedWorkspaceRoot()) ?? join(resolveDshHome(), 'workspaces')
+    : config.workspaceRoot
   const provisioner = new DefaultWorkspaceProvisioner({
     workspaceRoot,
     getApi: createHostSessionApi(ctx),
@@ -207,8 +249,6 @@ export function apply(ctx: Context, rawConfig: Config): void {
   // (docs/compose-guard.md) can compose dsh-login's isolation guard over the
   // native typertGateway without reaching into dsh-login internals. Declared
   // in the composing row's `inject` so the composition runs after dsh-login.
-  ctx.provide('dshLoginOwnership', ownership)
-
   const loginPageRoute: WebRoute = {
     kind: 'exact',
     path: '/login',
@@ -399,13 +439,13 @@ export function apply(ctx: Context, rawConfig: Config): void {
     table.push({ kind: 'script', placement: 'head', text: sessionBaselineScript })
   }), 'dsh-login: capability baseline injection')
 
-  // Teardown: flush any pending ownership-index / trusted-hosts writes to
-  // disk. Returning the Promise lets Cordis await it on stop so a freshly
-  // learned host (debounce still pending) is not dropped (review #3).
+  // Teardown: flush pending local files or shared database writes before
+  // stopping the state synchronizer.
   // Claimed browser Peers are released first: their abort signals belong to
   // this plugin's lifetime.
   ctx.effect(() => () => {
     identity.disposeAll()
+    if (sharedState !== undefined) return sharedState.close()
     return Promise.all([store.flush(), ownership.flush(), hosts.flush(), defaultWorkspaceSetting.flush(), remoteWebUiSetting.flush(), sidebarSetting.flush()])
   }, 'dsh-login: sessions + ownership + hosts + settings flush')
 }

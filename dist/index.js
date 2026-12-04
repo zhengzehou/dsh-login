@@ -1,5 +1,5 @@
 // src/index.ts
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 import { credentialRef } from "@deepseek-ai/dsh-credentials";
 
 // src/config.ts
@@ -53,13 +53,15 @@ var SessionStore = class {
   store = /* @__PURE__ */ new Map();
   saveTimer;
   saving = Promise.resolve();
+  sharedState;
+  unsubscribeState;
   /** Generate a 32-byte random token for `user` with its admin flag. */
   create(user, isAdmin) {
     const token = randomBytes(32).toString("hex");
     const createdAt = Date.now();
     const session = { token, user, isAdmin, createdAt, expiresAt: createdAt + this.ttlSeconds * 1e3 };
     this.store.set(token, session);
-    this.scheduleSave();
+    this.persistSet(token, session);
     return session;
   }
   /** Return the live session for a token, or undefined. */
@@ -69,14 +71,14 @@ var SessionStore = class {
     if (session === void 0) return void 0;
     if (Date.now() > session.expiresAt) {
       this.store.delete(token);
-      this.scheduleSave();
+      this.persistDelete(token);
       return void 0;
     }
     return session;
   }
   /** Remove a session. Revoking an unknown token is a no-op. */
   revoke(token) {
-    if (this.store.delete(token)) this.scheduleSave();
+    if (this.store.delete(token)) this.persistDelete(token);
   }
   /**
    * Revoke every live session belonging to `user` (user removal or password
@@ -90,7 +92,13 @@ var SessionStore = class {
         removed++;
       }
     }
-    if (removed > 0) this.scheduleSave();
+    if (removed > 0) {
+      if (this.sharedState !== void 0) {
+        this.sharedState.removeWhere("sessions", (value) => isSession(value) && value.user === user);
+      } else {
+        this.scheduleSave();
+      }
+    }
     return removed;
   }
   /**
@@ -100,38 +108,66 @@ var SessionStore = class {
   onlineCounts() {
     const counts = /* @__PURE__ */ new Map();
     const now = Date.now();
-    let swept = false;
+    const expired = [];
     for (const [token, session] of this.store) {
       if (now > session.expiresAt) {
         this.store.delete(token);
-        swept = true;
+        expired.push(token);
         continue;
       }
       counts.set(session.user, (counts.get(session.user) ?? 0) + 1);
     }
-    if (swept) this.scheduleSave();
+    for (const token of expired) this.persistDelete(token);
     return counts;
   }
   /** Remove all expired sessions. */
   cleanup() {
     const now = Date.now();
-    let swept = false;
+    const expired = [];
     for (const [token, session] of this.store) {
       if (now > session.expiresAt) {
         this.store.delete(token);
-        swept = true;
+        expired.push(token);
       }
     }
-    if (swept) this.scheduleSave();
+    for (const token of expired) this.persistDelete(token);
   }
   /** Force the pending save; resolves when the queued write settled (teardown). */
   async flush() {
+    if (this.sharedState !== void 0) return this.sharedState.flush();
     if (this.saveTimer !== void 0) {
       clearTimeout(this.saveTimer);
       this.saveTimer = void 0;
     }
     await this.saving;
     await this.writeNow();
+  }
+  /** Snapshot used to seed shared database state during a backend switch. */
+  snapshot() {
+    return Object.fromEntries(this.store);
+  }
+  /** Make the shared database authoritative, retaining the file-loaded state only as migration input. */
+  attachSharedState(state) {
+    this.unsubscribeState?.();
+    this.sharedState = state;
+    this.replaceFromState(state.read("sessions"));
+    this.unsubscribeState = state.subscribe("sessions", (values) => this.replaceFromState(values));
+  }
+  replaceFromState(values) {
+    this.store.clear();
+    const now = Date.now();
+    for (const [key, value] of Object.entries(values)) {
+      if (!isSession(value) || value.token !== key || now > value.expiresAt) continue;
+      this.store.set(key, value);
+    }
+  }
+  persistSet(token, session) {
+    if (this.sharedState !== void 0) this.sharedState.set("sessions", token, session);
+    else this.scheduleSave();
+  }
+  persistDelete(token) {
+    if (this.sharedState !== void 0) this.sharedState.delete("sessions", token);
+    else this.scheduleSave();
   }
   load() {
     try {
@@ -151,7 +187,7 @@ var SessionStore = class {
     }
   }
   scheduleSave() {
-    if (this.filePath === void 0 || this.saveTimer !== void 0) return;
+    if (this.sharedState !== void 0 || this.filePath === void 0 || this.saveTimer !== void 0) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = void 0;
       this.saving = this.writeNow();
@@ -167,6 +203,11 @@ var SessionStore = class {
     }
   }
 };
+function isSession(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const session = value;
+  return typeof session.token === "string" && typeof session.user === "string" && typeof session.isAdmin === "boolean" && typeof session.createdAt === "number" && typeof session.expiresAt === "number";
+}
 
 // src/users.ts
 import { randomBytes as randomBytes2, scryptSync, timingSafeEqual } from "node:crypto";
@@ -319,9 +360,12 @@ var OwnershipIndex = class {
   map = /* @__PURE__ */ new Map();
   saveTimer;
   saving = Promise.resolve();
+  sharedState;
+  unsubscribeState;
   record(sessionId, username) {
     this.map.set(sessionId, username);
-    this.scheduleSave();
+    if (this.sharedState !== void 0) this.sharedState.set("ownership", sessionId, username);
+    else this.scheduleSave();
   }
   lookup(sessionId) {
     return this.map.get(sessionId);
@@ -336,8 +380,20 @@ var OwnershipIndex = class {
   entries() {
     return [...this.map.entries()];
   }
+  /** Snapshot used to seed shared database state during a backend switch. */
+  snapshot() {
+    return Object.fromEntries(this.map);
+  }
+  /** Make the shared database authoritative, retaining file state as migration input. */
+  attachSharedState(state) {
+    this.unsubscribeState?.();
+    this.sharedState = state;
+    this.replaceFromState(state.read("ownership"));
+    this.unsubscribeState = state.subscribe("ownership", (values) => this.replaceFromState(values));
+  }
   /** Force the pending save; resolves when the file write settled. */
   async flush() {
+    if (this.sharedState !== void 0) return this.sharedState.flush();
     if (this.saveTimer !== void 0) {
       clearTimeout(this.saveTimer);
       this.saveTimer = void 0;
@@ -345,8 +401,14 @@ var OwnershipIndex = class {
     await this.saving;
     await this.writeNow();
   }
+  replaceFromState(values) {
+    this.map.clear();
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value === "string") this.map.set(key, value);
+    }
+  }
   scheduleSave() {
-    if (this.saveTimer !== void 0) return;
+    if (this.sharedState !== void 0 || this.saveTimer !== void 0) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = void 0;
       this.saving = this.writeNow();
@@ -412,6 +474,8 @@ var TrustedHosts = class {
   saveTimer;
   /** Tail of a single serialized write queue; writes never overlap. */
   saving = Promise.resolve();
+  sharedState;
+  unsubscribeState;
   /** Canonicalize an authority; undefined when not a bare authority. */
   canonicalize(host) {
     return canonicalAuthority(host);
@@ -431,7 +495,7 @@ var TrustedHosts = class {
     if (isLoopbackCanonical(c)) return false;
     if (this.set.has(c)) return false;
     this.set.add(c);
-    this.scheduleSave();
+    this.persistAdd(c);
     return true;
   }
   /** Add a validated authority (admin manual add). Returns true when new. */
@@ -441,7 +505,7 @@ var TrustedHosts = class {
     if (isLoopbackCanonical(c)) return false;
     if (this.set.has(c)) return false;
     this.set.add(c);
-    this.scheduleSave();
+    this.persistAdd(c);
     return true;
   }
   /** Remove an authority; returns true when it existed. Idempotent. */
@@ -449,15 +513,30 @@ var TrustedHosts = class {
     const c = canonicalAuthority(authority);
     const key = c ?? authority;
     const existed = this.set.delete(key);
-    if (existed) this.scheduleSave();
+    if (existed) {
+      if (this.sharedState !== void 0) this.sharedState.delete("hosts", key);
+      else this.scheduleSave();
+    }
     return existed;
   }
   /** Snapshot of the currently trusted authorities. */
   list() {
     return [...this.set];
   }
+  /** Snapshot used to seed shared database state during a backend switch. */
+  snapshot() {
+    return Object.fromEntries([...this.set].map((host) => [host, true]));
+  }
+  /** Make the shared database authoritative, retaining file state as migration input. */
+  attachSharedState(state) {
+    this.unsubscribeState?.();
+    this.sharedState = state;
+    this.replaceFromState(state.read("hosts"));
+    this.unsubscribeState = state.subscribe("hosts", (values) => this.replaceFromState(values));
+  }
   /** Force the pending save; resolves when the queued write settled. */
   async flush() {
+    if (this.sharedState !== void 0) return this.sharedState.flush();
     if (this.saveTimer !== void 0) {
       clearTimeout(this.saveTimer);
       this.saveTimer = void 0;
@@ -465,8 +544,20 @@ var TrustedHosts = class {
     this.saving = this.saving.then(() => this.writeNow());
     await this.saving;
   }
+  replaceFromState(values) {
+    this.set.clear();
+    for (const [authority, enabled] of Object.entries(values)) {
+      if (enabled !== true) continue;
+      const canonical = canonicalAuthority(authority);
+      if (canonical !== void 0) this.set.add(canonical);
+    }
+  }
+  persistAdd(authority) {
+    if (this.sharedState !== void 0) this.sharedState.set("hosts", authority, true);
+    else this.scheduleSave();
+  }
   scheduleSave() {
-    if (this.saveTimer !== void 0) return;
+    if (this.sharedState !== void 0 || this.saveTimer !== void 0) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = void 0;
       this.saving = this.saving.then(() => this.writeNow());
@@ -488,9 +579,11 @@ import { readFileSync as readFileSync4 } from "node:fs";
 import { dirname as dirname4 } from "node:path";
 var SAVE_DEBOUNCE_MS4 = 200;
 var BooleanSetting = class {
-  constructor(filePath, initial) {
+  constructor(filePath, initial, stateKey2 = "boolean-setting") {
     this.filePath = filePath;
+    this.stateKey = stateKey2;
     this.enabled = initial;
+    this.defaultEnabled = initial;
     try {
       const raw = readFileSync4(filePath, "utf8");
       const parsed = JSON.parse(raw);
@@ -501,10 +594,14 @@ var BooleanSetting = class {
     }
   }
   filePath;
+  stateKey;
   enabled;
+  defaultEnabled;
   saveTimer;
   /** Tail of a single serialized write queue; writes never overlap. */
   saving = Promise.resolve();
+  sharedState;
+  unsubscribeState;
   /** Whether the toggle is currently on. */
   get() {
     return this.enabled;
@@ -512,11 +609,24 @@ var BooleanSetting = class {
   /** Set the flag and persist it (best-effort). Returns the new value. */
   set(enabled) {
     this.enabled = enabled;
-    this.scheduleSave();
+    if (this.sharedState !== void 0) this.sharedState.set("settings", this.stateKey, enabled);
+    else this.scheduleSave();
     return this.enabled;
+  }
+  /** Make the shared database authoritative, retaining file state as migration input. */
+  attachSharedState(state) {
+    this.unsubscribeState?.();
+    this.sharedState = state;
+    const stored = state.read("settings")[this.stateKey];
+    this.enabled = typeof stored === "boolean" ? stored : this.defaultEnabled;
+    this.unsubscribeState = state.subscribe("settings", (values) => {
+      const next = values[this.stateKey];
+      this.enabled = typeof next === "boolean" ? next : this.defaultEnabled;
+    });
   }
   /** Force the pending save; resolves when the queued write settled. */
   async flush() {
+    if (this.sharedState !== void 0) return this.sharedState.flush();
     if (this.saveTimer !== void 0) {
       clearTimeout(this.saveTimer);
       this.saveTimer = void 0;
@@ -525,7 +635,7 @@ var BooleanSetting = class {
     await this.saving;
   }
   scheduleSave() {
-    if (this.saveTimer !== void 0) return;
+    if (this.sharedState !== void 0 || this.saveTimer !== void 0) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = void 0;
       this.saving = this.saving.then(() => this.writeNow());
@@ -543,6 +653,9 @@ var BooleanSetting = class {
 
 // src/workspace-setting.ts
 var DefaultWorkspaceSetting = class extends BooleanSetting {
+  constructor(filePath, initial) {
+    super(filePath, initial, "default-workspace");
+  }
 };
 
 // src/remote-web-ui-compat.ts
@@ -597,7 +710,7 @@ async function applyWithRetry(compat, enabled, publicBaseUrl, attempts = 60, del
     const result = await compat.apply(enabled, publicBaseUrl);
     if (result === "ok") return "ok";
     last = result;
-    await new Promise((resolve3) => setTimeout(resolve3, delayMs));
+    await new Promise((resolve4) => setTimeout(resolve4, delayMs));
   }
   return last;
 }
@@ -2177,6 +2290,7 @@ async function* filterWorkspaceFollowFrames(source, deps, user) {
 }
 
 // src/web-auth.ts
+var DSH_LOGIN_AUTH_SERVICE = "dshLoginAuth";
 var PEER_CACHE_LIMIT = 256;
 function readHeader(headers, name2) {
   if (headers === void 0) return void 0;
@@ -2194,6 +2308,13 @@ function sessionFromHeaders(headers, store) {
   const session = store.verify(token);
   if (session === void 0) return void 0;
   return { token, user: { username: session.user, isAdmin: session.isAdmin } };
+}
+function createDshLoginAuthService(store) {
+  return {
+    authenticate(headers) {
+      return sessionFromHeaders(headers, store)?.user;
+    }
+  };
 }
 function createWebIdentity(ctx, store) {
   const peers = /* @__PURE__ */ new Map();
@@ -3800,6 +3921,233 @@ function applyEnvOverrides(config, env = process.env) {
   };
 }
 
+// src/database-state.ts
+import {
+  credentialKey
+} from "@deepseek-ai/dsh-credentials";
+var BUCKETS = ["sessions", "ownership", "hosts", "settings"];
+var POLL_INTERVAL_MS = 500;
+var STATE_VERSION = 1;
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function copyValues(value) {
+  return Object.fromEntries(Object.entries(value));
+}
+function decodeValues(record, bucket) {
+  if (record === void 0 || record.kind !== "grant" || !isObject(record.payload)) {
+    throw new Error(`dsh-login: invalid database state record for "${bucket}"`);
+  }
+  if (record.payload.version !== STATE_VERSION || !isObject(record.payload.values)) {
+    throw new Error(`dsh-login: unsupported database state record for "${bucket}"`);
+  }
+  return copyValues(record.payload.values);
+}
+function stateKey(bucket) {
+  return credentialKey("dsh-login", `shared-state-${bucket}`);
+}
+function stateRecord(values) {
+  return { kind: "grant", payload: { version: STATE_VERSION, values: copyValues(values) } };
+}
+var LoginDatabaseState = class _LoginDatabaseState {
+  constructor(provider, onError) {
+    this.provider = provider;
+    this.onError = onError;
+  }
+  provider;
+  onError;
+  snapshots = /* @__PURE__ */ new Map();
+  listeners = /* @__PURE__ */ new Map();
+  pending = /* @__PURE__ */ new Map();
+  lastErrors = /* @__PURE__ */ new Set();
+  pollTimer;
+  closed = false;
+  refreshing = false;
+  static async open(provider, seeds, onError) {
+    const state = new _LoginDatabaseState(provider, onError);
+    for (const bucket of BUCKETS) {
+      const key = stateKey(bucket);
+      const record = await provider.modifyRecord(key, async (current) => {
+        if (current === void 0) return stateRecord(seeds[bucket]);
+        if (bucket !== "settings") return void 0;
+        const values = decodeValues(current, bucket);
+        const missingSettings = Object.fromEntries(
+          Object.entries(seeds.settings).filter(([setting]) => !(setting in values))
+        );
+        return Object.keys(missingSettings).length === 0 ? void 0 : stateRecord({ ...values, ...missingSettings });
+      });
+      state.snapshots.set(bucket, decodeValues(record, bucket));
+    }
+    state.pollTimer = setInterval(() => {
+      void state.refresh();
+    }, POLL_INTERVAL_MS);
+    state.pollTimer.unref?.();
+    return state;
+  }
+  read(bucket) {
+    return copyValues(this.snapshots.get(bucket) ?? {});
+  }
+  subscribe(bucket, listener) {
+    let listeners = this.listeners.get(bucket);
+    if (listeners === void 0) {
+      listeners = /* @__PURE__ */ new Set();
+      this.listeners.set(bucket, listeners);
+    }
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
+  set(bucket, key, value) {
+    this.mutate(bucket, (values) => {
+      Object.defineProperty(values, key, {
+        configurable: true,
+        enumerable: true,
+        value,
+        writable: true
+      });
+    });
+  }
+  delete(bucket, key) {
+    this.mutate(bucket, (values) => {
+      delete values[key];
+    });
+  }
+  removeWhere(bucket, predicate) {
+    this.mutate(bucket, (values) => {
+      for (const [key, value] of Object.entries(values)) {
+        if (predicate(value)) delete values[key];
+      }
+    });
+  }
+  async flush() {
+    const results = await Promise.allSettled([...this.pending.values()].flatMap((operations) => [...operations]));
+    const failures = results.filter((result) => result.status === "rejected");
+    if (failures.length > 0) {
+      throw new AggregateError(failures.map((result) => result.reason), "dsh-login: database state writes failed");
+    }
+    if (this.lastErrors.size > 0) {
+      const error = this.lastErrors.values().next().value;
+      this.lastErrors.clear();
+      throw new Error("dsh-login: database state persistence failed", { cause: error });
+    }
+  }
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.pollTimer !== void 0) clearInterval(this.pollTimer);
+    try {
+      await this.flush();
+    } finally {
+      this.listeners.clear();
+    }
+  }
+  mutate(bucket, change) {
+    const key = stateKey(bucket);
+    const operation = this.provider.modifyRecord(key, async (current) => {
+      const values = current === void 0 ? this.read(bucket) : decodeValues(current, bucket);
+      change(values);
+      return stateRecord(values);
+    }).then((record) => {
+      this.commit(bucket, decodeValues(record, bucket));
+    });
+    let operations = this.pending.get(bucket);
+    if (operations === void 0) {
+      operations = /* @__PURE__ */ new Set();
+      this.pending.set(bucket, operations);
+    }
+    operations.add(operation);
+    void operation.catch((error) => {
+      this.lastErrors.add(error);
+      this.commit(bucket, {});
+      this.onError(`dsh-login: failed to persist database state "${bucket}"`, error);
+    }).finally(() => {
+      operations.delete(operation);
+      if (operations.size === 0) this.pending.delete(bucket);
+    }).catch(() => void 0);
+  }
+  async refresh() {
+    if (this.closed || this.refreshing) return;
+    this.refreshing = true;
+    try {
+      for (const bucket of BUCKETS) {
+        if (this.closed) break;
+        if (this.pending.get(bucket)?.size) continue;
+        try {
+          const record = await this.provider.readRecord(stateKey(bucket));
+          if (this.closed) return;
+          this.commit(bucket, decodeValues(record, bucket));
+        } catch (error) {
+          if (this.closed) return;
+          this.commit(bucket, {});
+          this.onError(`dsh-login: failed to refresh database state "${bucket}"`, error);
+        }
+      }
+    } finally {
+      this.refreshing = false;
+    }
+  }
+  commit(bucket, values) {
+    const previous = this.snapshots.get(bucket);
+    const next = copyValues(values);
+    if (previous !== void 0 && JSON.stringify(previous) === JSON.stringify(next)) return;
+    this.snapshots.set(bucket, next);
+    for (const listener of this.listeners.get(bucket) ?? []) listener(copyValues(next));
+  }
+};
+
+// src/shared-workspace.ts
+import { access, lstat, readFile as readFile3, stat as stat2 } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { isAbsolute, join as join4, resolve as resolve3 } from "node:path";
+var CONFIG_FILENAME = ".dsh-storage-db.json";
+function configPath() {
+  const configured = process.env.DSH_STORAGE_DB_CONFIG_PATH?.trim();
+  if (configured !== void 0 && configured !== "") {
+    if (!isAbsolute(configured)) {
+      throw new Error("dsh-login: DSH_STORAGE_DB_CONFIG_PATH must be an absolute path");
+    }
+    return resolve3(configured);
+  }
+  const dshHome = process.env.DSH_HOME?.trim();
+  return resolve3(dshHome || join4(homedir2(), ".dsh"), CONFIG_FILENAME);
+}
+async function loadSharedWorkspaceRoot() {
+  const path = configPath();
+  let contents;
+  try {
+    const info2 = await lstat(path);
+    if (!info2.isFile() || info2.isSymbolicLink()) {
+      throw new Error(`dsh-login: database storage config is not a regular file: ${path}`);
+    }
+    if (process.platform !== "win32" && (info2.mode & 63) !== 0) {
+      throw new Error(`dsh-login: database storage config permissions are too broad: ${path}`);
+    }
+    contents = await readFile3(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return void 0;
+    throw error;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(contents);
+  } catch (error) {
+    throw new Error(`dsh-login: database storage config is invalid JSON: ${path}`, { cause: error });
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`dsh-login: database storage config must contain an object: ${path}`);
+  }
+  const configured = Reflect.get(parsed, "sharedWorkspaceRoot");
+  if (configured === void 0 || configured === "") return void 0;
+  if (typeof configured !== "string" || configured.trim() === "" || !isAbsolute(configured)) {
+    throw new Error("dsh-login: sharedWorkspaceRoot must be an absolute server path");
+  }
+  const root = resolve3(configured.trim());
+  const info = await stat2(root);
+  if (!info.isDirectory()) throw new Error(`dsh-login: shared workspace root is not a directory: ${root}`);
+  await access(root, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK);
+  return root;
+}
+
 // src/glue.ts
 var DSH_LOGIN_OWNERSHIP_SERVICE = "dshLoginOwnership";
 function createDshLoginIsolation(deps) {
@@ -3834,6 +4182,7 @@ function composeDshLoginGuard(ctx, gateway) {
 // src/index.ts
 var name = "dsh-login";
 var inject = ["webServer", "credentials"];
+var provide = ["dshLoginOwnership", DSH_LOGIN_AUTH_SERVICE];
 function registerGatewayFallback(webServer, handler, store, identity) {
   const seat = webServer.registerFallback(handler);
   const retained = webServer.fallback;
@@ -3853,17 +4202,45 @@ function registerGatewayFallback(webServer, handler, store, identity) {
     }
   });
 }
-function apply(ctx, rawConfig) {
+async function apply(ctx, rawConfig) {
   const config = applyEnvOverrides(rawConfig);
   if (!config.enabled) return;
-  const dataDir = config.dataDir === "" ? join4(resolveDshHome(), ".dsh-login") : config.dataDir;
-  const store = new SessionStore(config.sessionTtl, join4(dataDir, "sessions.json"));
+  const dataDir = config.dataDir === "" ? join5(resolveDshHome(), ".dsh-login") : config.dataDir;
+  const store = new SessionStore(config.sessionTtl, join5(dataDir, "sessions.json"));
   const users = new UserStore(ctx.credentials, credentialRef(`${config.password}_USERS`));
-  const ownership = new OwnershipIndex(join4(dataDir, "ownership.json"));
-  const hosts = new TrustedHosts(join4(dataDir, "trusted-hosts.json"));
-  const defaultWorkspaceSetting = new DefaultWorkspaceSetting(join4(dataDir, "settings.json"), config.defaultWorkspace);
-  const remoteWebUiSetting = new BooleanSetting(join4(dataDir, "settings-remote-web-ui.json"), config.remoteWebUiCompat);
-  const sidebarSetting = new BooleanSetting(join4(dataDir, "settings-sidebar.json"), true);
+  const ownership = new OwnershipIndex(join5(dataDir, "ownership.json"));
+  ctx.provide("dshLoginOwnership", ownership);
+  ctx.provide(DSH_LOGIN_AUTH_SERVICE, createDshLoginAuthService(store));
+  const hosts = new TrustedHosts(join5(dataDir, "trusted-hosts.json"));
+  const defaultWorkspaceSetting = new DefaultWorkspaceSetting(join5(dataDir, "settings.json"), config.defaultWorkspace);
+  const remoteWebUiSetting = new BooleanSetting(join5(dataDir, "settings-remote-web-ui.json"), config.remoteWebUiCompat, "remote-web-ui");
+  const sidebarSetting = new BooleanSetting(join5(dataDir, "settings-sidebar.json"), true, "sidebar");
+  let sharedState;
+  const credentialProvider = ctx.credentials;
+  if (credentialProvider.name === "credentials-runtime") {
+    const logger = ctx.logger;
+    sharedState = await LoginDatabaseState.open(credentialProvider, {
+      sessions: store.snapshot(),
+      ownership: ownership.snapshot(),
+      hosts: hosts.snapshot(),
+      settings: {
+        "default-workspace": defaultWorkspaceSetting.get(),
+        "remote-web-ui": remoteWebUiSetting.get(),
+        sidebar: sidebarSetting.get()
+      }
+    }, (message, error) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      const output = `${message}: ${detail}`;
+      if (typeof logger?.warn === "function") logger.warn(output);
+      else console.warn(output);
+    });
+    store.attachSharedState(sharedState);
+    ownership.attachSharedState(sharedState);
+    hosts.attachSharedState(sharedState);
+    defaultWorkspaceSetting.attachSharedState(sharedState);
+    remoteWebUiSetting.attachSharedState(sharedState);
+    sidebarSetting.attachSharedState(sharedState);
+  }
   const remoteWebUiCompat = new RemoteWebUiCompat({
     getSettings: () => ctx.get("settings")
   });
@@ -3889,7 +4266,7 @@ function apply(ctx, rawConfig) {
     loginRedirectUrl: config.loginRedirectUrl
   };
   const runtime = config.takeOverWebRuntime ? provideWebRuntime(ctx, config.trustedHosts) : void 0;
-  const workspaceRoot = config.workspaceRoot === "" ? join4(resolveDshHome(), "workspaces") : config.workspaceRoot;
+  const workspaceRoot = config.workspaceRoot === "" ? await loadSharedWorkspaceRoot() ?? join5(resolveDshHome(), "workspaces") : config.workspaceRoot;
   const provisioner = new DefaultWorkspaceProvisioner({
     workspaceRoot,
     getApi: createHostSessionApi(ctx),
@@ -3897,7 +4274,6 @@ function apply(ctx, rawConfig) {
     getRegistry: () => tryGetService(ctx, "workspaceRegistry"),
     enabled: () => defaultWorkspaceSetting.get()
   });
-  ctx.provide("dshLoginOwnership", ownership);
   const loginPageRoute = {
     kind: "exact",
     path: "/login",
@@ -4017,6 +4393,7 @@ function apply(ctx, rawConfig) {
   }), "dsh-login: capability baseline injection");
   ctx.effect(() => () => {
     identity.disposeAll();
+    if (sharedState !== void 0) return sharedState.close();
     return Promise.all([store.flush(), ownership.flush(), hosts.flush(), defaultWorkspaceSetting.flush(), remoteWebUiSetting.flush(), sidebarSetting.flush()]);
   }, "dsh-login: sessions + ownership + hosts + settings flush");
 }
@@ -4031,6 +4408,7 @@ export {
   getDshLoginOwnership,
   inject,
   name,
+  provide,
   wrapRemoteGateway
 };
 //# sourceMappingURL=index.js.map
