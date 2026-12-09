@@ -33,6 +33,19 @@ describe('wrapRemoteGateway (option A isolation glue)', () => {
     expect(g.calls).toHaveLength(0)
   })
 
+  it('passes the Cordis workbench namespace for an ordinary user (0.3.29)', async () => {
+    // dynamicCordisRunner used to be denied both by this seam's namespace set
+    // and by USER_ALLOWED. Both were relaxed by deployment policy so the
+    // in-app Cordis panel boots without `forbidden: not permitted for this user`.
+    const g = fakeGateway()
+    const wrapped = wrapRemoteGateway(g, () => alice, id => owned.has(id))
+    for (const method of ['inventory', 'syncInspectManifest', 'invoke', 'getClientCode']) {
+      const res = await wrapped.invoke({ namespace: 'dynamicCordisRunner', method, args: {} })
+      expect(res).toEqual({ invoked: `dynamicCordisRunner.${method}` })
+    }
+    expect(g.calls).toHaveLength(4)
+  })
+
   it('denies an ordinary user a method outside the allowed surface', async () => {
     const g = fakeGateway()
     const wrapped = wrapRemoteGateway(g, () => alice, id => owned.has(id))

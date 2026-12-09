@@ -235,8 +235,13 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
   // service is guaranteed to be registered at dsh-login's apply time. It
   // reads the defaultWorkspace toggle live so the admin switch binds without
   // a restart.
+  const sharedRootWarn = (message: string): void => {
+    const logger = (ctx as unknown as { logger?: { warn?: (msg: string) => void } }).logger
+    if (typeof logger?.warn === 'function') logger.warn(message)
+    else console.warn(message)
+  }
   const workspaceRoot = config.workspaceRoot === ''
-    ? (await loadSharedWorkspaceRoot()) ?? join(resolveDshHome(), 'workspaces')
+    ? (await loadSharedWorkspaceRoot(sharedRootWarn)) ?? join(resolveDshHome(), 'workspaces')
     : config.workspaceRoot
   const provisioner = new DefaultWorkspaceProvisioner({
     workspaceRoot,

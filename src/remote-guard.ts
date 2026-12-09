@@ -83,10 +83,12 @@ const ADMIN_ONLY_NAMESPACES = new Set([
   // methods are admin-only by construction (and already absent from
   // USER_ALLOWED); listing the namespaces keeps this seam explicit so a future
   // USER_ALLOWED edit cannot quietly open host-side code execution
-  // (`dynamicCordisRunner` runs plugin code on the host, `claudeCodeMods`
-  // toggles host integrations, `pluginInventory` enumerates the host plugin
-  // tree, `pluginRegistryProbe` is the plugin manager's probe).
-  'pluginInventory', 'pluginRegistryProbe', 'dynamicCordisRunner', 'claudeCodeMods',
+  // (`claudeCodeMods` toggles host integrations, `pluginInventory` enumerates
+  // the host plugin tree, `pluginRegistryProbe` is the plugin manager's probe).
+  // `dynamicCordisRunner` was removed in 0.3.29: it is now admitted to ordinary
+  // users in USER_ALLOWED by deployment policy (the Cordis workbench must boot
+  // without `forbidden`), so keeping it here would re-deny at this seam.
+  'pluginInventory', 'pluginRegistryProbe', 'claudeCodeMods',
 ])
 
 /**

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { chmod, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DefaultWorkspaceProvisioner, sandboxSegment, type ProvisionSessionCreateApi, type WorkspaceRegistryLike } from '../src/provision.ts'
@@ -283,6 +284,38 @@ describe('DefaultWorkspaceProvisioner', () => {
     expect(byId.size).toBe(1)
     expect(byId.has('ws-2')).toBe(true)
     expect(attachRequests).toHaveLength(2)
+  })
+
+  it('creates the per-user sandbox as a private (0700) directory on POSIX', async () => {
+    if (process.platform === 'win32') return // Windows has no POSIX mode bits.
+    const root = testRoot()
+    const { registry } = fakeRegistry()
+    const { api } = fakeApi()
+    const ownership = new OwnershipIndex(join(root, 'ownership.json'))
+    const p = new DefaultWorkspaceProvisioner({ workspaceRoot: root, getApi: () => api, ownership, workspaceRegistry: registry })
+
+    await p.ensure(alice)
+
+    const mode = statSync(join(root, 'alice')).mode & 0o777
+    expect(mode).toBe(0o700)
+  })
+
+  it('repairs a pre-existing unwritable sandbox directory on POSIX', async () => {
+    if (process.platform === 'win32') return // chmod(W_OK) semantics differ on Windows.
+    const root = testRoot()
+    const dir = join(root, 'alice')
+    await mkdir(dir, { recursive: true })
+    await chmod(dir, 0o500) // read+execute, no write.
+    const { registry, created } = fakeRegistry()
+    const { api } = fakeApi()
+    const ownership = new OwnershipIndex(join(root, 'ownership.json'))
+    const p = new DefaultWorkspaceProvisioner({ workspaceRoot: root, getApi: () => api, ownership, workspaceRegistry: registry })
+
+    await p.ensure(alice)
+
+    // 权限被修正，工作区照常注册——不会被 chmod 卡住而永久跳过该用户。
+    expect(statSync(dir).mode & 0o777).toBe(0o700)
+    expect(created).toHaveLength(1)
   })
 
   it('does not re-provision admins on refresh', async () => {

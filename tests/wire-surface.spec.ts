@@ -71,8 +71,10 @@ describe('wire surface classification', () => {
   it('keeps the bucket sizes deliberate', () => {
     // A silent shrink here means a user feature was demoted without a test
     // change; a silent growth means the admin boundary moved.
-    expect(USER_ALLOWED.size).toBe(146)
-    expect(ADMIN_ONLY_METHODS.size).toBe(117)
+    // 0.3.29: the 12 dynamicCordisRunner.* methods moved admin → user so the
+    // in-app Cordis workbench boots for ordinary users without `forbidden`.
+    expect(USER_ALLOWED.size).toBe(158)
+    expect(ADMIN_ONLY_METHODS.size).toBe(105)
     expect(HOST_INTERNAL_METHODS.size).toBe(1)
   })
 
@@ -142,10 +144,27 @@ describe('wire surface classification', () => {
     for (const method of [
       'credentials.set', 'settings.update', 'agentPresets.select',
       'pluginManager.installBundle', 'pluginMarket.setIndexes',
-      'account.startSignIn', 'dynamicCordisRunner.invoke', 'pluginInventory.list',
+      'account.startSignIn', 'pluginInventory.list', 'claudeCodeMods.watchBand',
     ]) {
       expect(isUserAllowed(method)).toBe(false)
       expect(classifyWireMethod(method)).toBe('admin')
+    }
+  })
+
+  it('admits the dynamicCordisRunner workbench to ordinary users (0.3.29)', () => {
+    // The Cordis panel probes inventory/syncInspectManifest at boot and runs
+    // host-side plugin code via invoke/runHostHalf. All 12 wire methods are now
+    // user-reachable by deployment policy so no probe surfaces `forbidden`.
+    for (const method of [
+      'dynamicCordisRunner.getClientCode', 'dynamicCordisRunner.inventory',
+      'dynamicCordisRunner.invoke', 'dynamicCordisRunner.reportClientGuardFailure',
+      'dynamicCordisRunner.reportRenderFailure', 'dynamicCordisRunner.resolveInspectQuery',
+      'dynamicCordisRunner.resolveRequestRun', 'dynamicCordisRunner.runHostHalf',
+      'dynamicCordisRunner.settleUserRun', 'dynamicCordisRunner.stopFromPanel',
+      'dynamicCordisRunner.syncInspectManifest', 'dynamicCordisRunner.undefineFromPanel',
+    ]) {
+      expect(isUserAllowed(method), `${method} must be user-reachable`).toBe(true)
+      expect(classifyWireMethod(method)).toBe('user')
     }
   })
 })

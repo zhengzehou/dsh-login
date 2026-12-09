@@ -1063,6 +1063,27 @@ var USER_ALLOWED = /* @__PURE__ */ new Set([
   // Gateway-resolved and the `callId` must name a live card of that Session,
   // so it is session-scoped like `actionCards.act`.
   "pluginRecommendations.describe",
+  // ── dynamicCordisRunner: the in-app Cordis plugin workbench ──────────────
+  // Deployment policy (dsh-login 0.3.29): this namespace runs host-side plugin
+  // code through an in-browser workbench. Upstream classifies the whole
+  // namespace as owner/operator surface; dsh-login now admits it for ordinary
+  // users so the bundled Cordis panel can boot without `forbidden` errors.
+  // SECURITY TRADE-OFF: every signed-in user can now define/run plugin code on
+  // the host. Only enable this where all users are trusted operators (the
+  // allow-list is global, not per-user). The rest of the admin surface stays
+  // closed. See README.zh.md「Cordis 工作台」.
+  "dynamicCordisRunner.getClientCode",
+  "dynamicCordisRunner.inventory",
+  "dynamicCordisRunner.invoke",
+  "dynamicCordisRunner.reportClientGuardFailure",
+  "dynamicCordisRunner.reportRenderFailure",
+  "dynamicCordisRunner.resolveInspectQuery",
+  "dynamicCordisRunner.resolveRequestRun",
+  "dynamicCordisRunner.runHostHalf",
+  "dynamicCordisRunner.settleUserRun",
+  "dynamicCordisRunner.stopFromPanel",
+  "dynamicCordisRunner.syncInspectManifest",
+  "dynamicCordisRunner.undefineFromPanel",
   // ── the agent's ask-the-user dialog ───────────────────────────────────────
   "userQuestions.answer",
   "userQuestions.attachWait",
@@ -1100,18 +1121,7 @@ var ADMIN_ONLY_METHODS = /* @__PURE__ */ new Set([
   "credentials.describe",
   "credentials.set",
   "credentials.unset",
-  "dynamicCordisRunner.getClientCode",
-  "dynamicCordisRunner.inventory",
-  "dynamicCordisRunner.invoke",
-  "dynamicCordisRunner.reportClientGuardFailure",
-  "dynamicCordisRunner.reportRenderFailure",
-  "dynamicCordisRunner.resolveInspectQuery",
-  "dynamicCordisRunner.resolveRequestRun",
-  "dynamicCordisRunner.runHostHalf",
-  "dynamicCordisRunner.settleUserRun",
-  "dynamicCordisRunner.stopFromPanel",
-  "dynamicCordisRunner.syncInspectManifest",
-  "dynamicCordisRunner.undefineFromPanel",
+  // dynamicCordisRunner.* moved to USER_ALLOWED in 0.3.29 (see its note there).
   // ── mcpManager: host-wide MCP server lifecycle (0.2.2-rc.2) ────────────────
   // Probe by server name, restart, and watch every managed server's view.
   // MCP servers are instance configuration, so the whole namespace is
@@ -1755,12 +1765,13 @@ var ADMIN_ONLY_NAMESPACES = /* @__PURE__ */ new Set([
   // methods are admin-only by construction (and already absent from
   // USER_ALLOWED); listing the namespaces keeps this seam explicit so a future
   // USER_ALLOWED edit cannot quietly open host-side code execution
-  // (`dynamicCordisRunner` runs plugin code on the host, `claudeCodeMods`
-  // toggles host integrations, `pluginInventory` enumerates the host plugin
-  // tree, `pluginRegistryProbe` is the plugin manager's probe).
+  // (`claudeCodeMods` toggles host integrations, `pluginInventory` enumerates
+  // the host plugin tree, `pluginRegistryProbe` is the plugin manager's probe).
+  // `dynamicCordisRunner` was removed in 0.3.29: it is now admitted to ordinary
+  // users in USER_ALLOWED by deployment policy (the Cordis workbench must boot
+  // without `forbidden`), so keeping it here would re-deny at this seam.
   "pluginInventory",
   "pluginRegistryProbe",
-  "dynamicCordisRunner",
   "claudeCodeMods"
 ]);
 var GUARDED_ID_FIELDS = [
@@ -2598,7 +2609,8 @@ function isJsonBody(headers) {
 }
 
 // src/provision.ts
-import { mkdir as mkdir5, realpath, stat } from "node:fs/promises";
+import { access, chmod, mkdir as mkdir5, realpath, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import { join as join2, resolve as resolve2 } from "node:path";
 function samePath(left, right) {
   const normal = (value) => {
@@ -2612,6 +2624,24 @@ async function isDirectory(path) {
     return (await stat(path)).isDirectory();
   } catch {
     return false;
+  }
+}
+var SANDBOX_MODE = 448;
+async function ensureWritableDirectory(path) {
+  await mkdir5(path, { recursive: true, mode: SANDBOX_MODE });
+  const writable = async () => {
+    if (!await isDirectory(path)) return false;
+    try {
+      await access(path, fsConstants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await writable()) return;
+  await chmod(path, SANDBOX_MODE);
+  if (!await writable()) {
+    throw new Error(`dsh-login: default workspace directory is not writable: ${path}`);
   }
 }
 async function canonicalPath(path) {
@@ -2708,10 +2738,12 @@ var DefaultWorkspaceProvisioner = class {
     let workspaceId = this.pending.get(username);
     if (workspaceId === void 0) {
       const dir = this.workspaceDir(username);
-      await mkdir5(dir, { recursive: true });
+      await ensureWritableDirectory(dir);
       const workspace = await registry.create(dir, this.deps.title ?? username);
       workspaceId = workspace.id;
       this.pending.set(username, workspaceId);
+    } else {
+      await ensureWritableDirectory(this.workspaceDir(username));
     }
     this.deps.ownership.record(workspaceId, username);
     const api = this.deps.getApi();
@@ -4095,11 +4127,12 @@ var LoginDatabaseState = class _LoginDatabaseState {
 };
 
 // src/shared-workspace.ts
-import { access, lstat, readFile as readFile3, stat as stat2 } from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { access as access2, lstat, readFile as readFile3, stat as stat2 } from "node:fs/promises";
+import { constants as fsConstants2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { isAbsolute, join as join4, resolve as resolve3 } from "node:path";
 var CONFIG_FILENAME = ".dsh-storage-db.json";
+var consoleWarn = (message) => console.warn(message);
 function configPath() {
   const configured = process.env.DSH_STORAGE_DB_CONFIG_PATH?.trim();
   if (configured !== void 0 && configured !== "") {
@@ -4111,41 +4144,64 @@ function configPath() {
   const dshHome = process.env.DSH_HOME?.trim();
   return resolve3(dshHome || join4(homedir2(), ".dsh"), CONFIG_FILENAME);
 }
-async function loadSharedWorkspaceRoot() {
-  const path = configPath();
+async function loadSharedWorkspaceRoot(warn = consoleWarn) {
+  let path;
+  try {
+    path = configPath();
+  } catch (error) {
+    warn(`dsh-login: cannot resolve database storage config path: ${messageOf(error)}; using the local workspace default`);
+    return void 0;
+  }
   let contents;
   try {
-    const info2 = await lstat(path);
-    if (!info2.isFile() || info2.isSymbolicLink()) {
-      throw new Error(`dsh-login: database storage config is not a regular file: ${path}`);
+    const info = await lstat(path);
+    if (!info.isFile() || info.isSymbolicLink()) {
+      warn(`dsh-login: database storage config is not a regular file: ${path}; using the local workspace default`);
+      return void 0;
     }
-    if (process.platform !== "win32" && (info2.mode & 63) !== 0) {
-      throw new Error(`dsh-login: database storage config permissions are too broad: ${path}`);
+    if (process.platform !== "win32" && (info.mode & 63) !== 0) {
+      warn(`dsh-login: database storage config permissions are too broad: ${path}; using the local workspace default`);
+      return void 0;
     }
     contents = await readFile3(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
-    throw error;
+    warn(`dsh-login: cannot read database storage config ${path}: ${messageOf(error)}; using the local workspace default`);
+    return void 0;
   }
   let parsed;
   try {
     parsed = JSON.parse(contents);
   } catch (error) {
-    throw new Error(`dsh-login: database storage config is invalid JSON: ${path}`, { cause: error });
+    warn(`dsh-login: database storage config is invalid JSON: ${path}; using the local workspace default`);
+    return void 0;
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`dsh-login: database storage config must contain an object: ${path}`);
+    warn(`dsh-login: database storage config must contain an object: ${path}; using the local workspace default`);
+    return void 0;
   }
   const configured = Reflect.get(parsed, "sharedWorkspaceRoot");
   if (configured === void 0 || configured === "") return void 0;
   if (typeof configured !== "string" || configured.trim() === "" || !isAbsolute(configured)) {
-    throw new Error("dsh-login: sharedWorkspaceRoot must be an absolute server path");
+    warn("dsh-login: sharedWorkspaceRoot must be an absolute server path; using the local workspace default");
+    return void 0;
   }
   const root = resolve3(configured.trim());
-  const info = await stat2(root);
-  if (!info.isDirectory()) throw new Error(`dsh-login: shared workspace root is not a directory: ${root}`);
-  await access(root, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK);
+  try {
+    const info = await stat2(root);
+    if (!info.isDirectory()) {
+      warn(`dsh-login: shared workspace root is not a directory: ${root}; using the local workspace default`);
+      return void 0;
+    }
+    await access2(root, fsConstants2.R_OK | fsConstants2.W_OK | fsConstants2.X_OK);
+  } catch (error) {
+    warn(`dsh-login: shared workspace root is not accessible: ${root}: ${messageOf(error)}; using the local workspace default`);
+    return void 0;
+  }
   return root;
+}
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 // src/glue.ts
@@ -4266,7 +4322,12 @@ async function apply(ctx, rawConfig) {
     loginRedirectUrl: config.loginRedirectUrl
   };
   const runtime = config.takeOverWebRuntime ? provideWebRuntime(ctx, config.trustedHosts) : void 0;
-  const workspaceRoot = config.workspaceRoot === "" ? await loadSharedWorkspaceRoot() ?? join5(resolveDshHome(), "workspaces") : config.workspaceRoot;
+  const sharedRootWarn = (message) => {
+    const logger = ctx.logger;
+    if (typeof logger?.warn === "function") logger.warn(message);
+    else console.warn(message);
+  };
+  const workspaceRoot = config.workspaceRoot === "" ? await loadSharedWorkspaceRoot(sharedRootWarn) ?? join5(resolveDshHome(), "workspaces") : config.workspaceRoot;
   const provisioner = new DefaultWorkspaceProvisioner({
     workspaceRoot,
     getApi: createHostSessionApi(ctx),

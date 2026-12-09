@@ -227,6 +227,22 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // Gateway-resolved and the `callId` must name a live card of that Session,
   // so it is session-scoped like `actionCards.act`.
   'pluginRecommendations.describe',
+  // ── dynamicCordisRunner: the in-app Cordis plugin workbench ──────────────
+  // Deployment policy (dsh-login 0.3.29): this namespace runs host-side plugin
+  // code through an in-browser workbench. Upstream classifies the whole
+  // namespace as owner/operator surface; dsh-login now admits it for ordinary
+  // users so the bundled Cordis panel can boot without `forbidden` errors.
+  // SECURITY TRADE-OFF: every signed-in user can now define/run plugin code on
+  // the host. Only enable this where all users are trusted operators (the
+  // allow-list is global, not per-user). The rest of the admin surface stays
+  // closed. See README.zh.md「Cordis 工作台」.
+  'dynamicCordisRunner.getClientCode', 'dynamicCordisRunner.inventory',
+  'dynamicCordisRunner.invoke', 'dynamicCordisRunner.reportClientGuardFailure',
+  'dynamicCordisRunner.reportRenderFailure',
+  'dynamicCordisRunner.resolveInspectQuery',
+  'dynamicCordisRunner.resolveRequestRun', 'dynamicCordisRunner.runHostHalf',
+  'dynamicCordisRunner.settleUserRun', 'dynamicCordisRunner.stopFromPanel',
+  'dynamicCordisRunner.syncInspectManifest', 'dynamicCordisRunner.undefineFromPanel',
   // ── the agent's ask-the-user dialog ───────────────────────────────────────
   'userQuestions.answer', 'userQuestions.attachWait',
   // ── toolResults: the Session's own tool-result trajectory stream ──────────
@@ -267,7 +283,9 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
  *  - `mcpManager` / `web`   – host-wide MCP server lifecycle and the
  *                             instance's registered web search/fetch provider
  *                             registry (0.2.2-rc.2 additions).
- *  - `dynamicCordisRunner`  – runs arbitrary host-side plugin code.
+ *  - `dynamicCordisRunner`  – runs arbitrary host-side plugin code. NOTE: since
+ *    0.3.29 this namespace is admitted to ordinary users (see USER_ALLOWED) as
+ *    a deliberate deployment policy; it remains admin-only upstream.
  */
 export const ADMIN_ONLY_METHODS: ReadonlySet<string> = new Set([
   'account.cancelSignIn', 'account.getBalance', 'account.getNotificationContent',
@@ -277,13 +295,7 @@ export const ADMIN_ONLY_METHODS: ReadonlySet<string> = new Set([
   'agentPresets.list', 'agentPresets.read', 'agentPresets.select',
   'claudeCodeMods.pressBand', 'claudeCodeMods.watchBand',
   'credentials.describe', 'credentials.set', 'credentials.unset',
-  'dynamicCordisRunner.getClientCode', 'dynamicCordisRunner.inventory',
-  'dynamicCordisRunner.invoke', 'dynamicCordisRunner.reportClientGuardFailure',
-  'dynamicCordisRunner.reportRenderFailure',
-  'dynamicCordisRunner.resolveInspectQuery',
-  'dynamicCordisRunner.resolveRequestRun', 'dynamicCordisRunner.runHostHalf',
-  'dynamicCordisRunner.settleUserRun', 'dynamicCordisRunner.stopFromPanel',
-  'dynamicCordisRunner.syncInspectManifest', 'dynamicCordisRunner.undefineFromPanel',
+  // dynamicCordisRunner.* moved to USER_ALLOWED in 0.3.29 (see its note there).
   // ── mcpManager: host-wide MCP server lifecycle (0.2.2-rc.2) ────────────────
   // Probe by server name, restart, and watch every managed server's view.
   // MCP servers are instance configuration, so the whole namespace is

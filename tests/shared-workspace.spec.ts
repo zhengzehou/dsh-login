@@ -37,7 +37,7 @@ describe('shared workspace configuration', () => {
     await expect(loadSharedWorkspaceRoot()).resolves.toBeUndefined()
   })
 
-  it('rejects a configured relative shared root', async () => {
+  it('fails safe with a warning for a configured relative shared root (0.3.29)', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-login-shared-workspace-'))
     directories.push(directory)
     const configPath = join(directory, '.dsh-storage-db.json')
@@ -46,7 +46,41 @@ describe('shared workspace configuration', () => {
       sharedWorkspaceRoot: 'relative/workspaces',
     }), { mode: 0o600 })
     process.env.DSH_STORAGE_DB_CONFIG_PATH = configPath
+    const warnings: string[] = []
 
-    await expect(loadSharedWorkspaceRoot()).rejects.toThrow(/absolute server path/)
+    // Permission/config problems must NOT throw — throwing in apply() would
+    // take down the whole login plugin (login page + /api), which is exactly
+    // the "permission problem" this fail-safe removes.
+    await expect(loadSharedWorkspaceRoot(m => warnings.push(m))).resolves.toBeUndefined()
+    expect(warnings.join(' ')).toMatch(/absolute server path/)
+  })
+
+  it('fails safe with a warning when the shared root is not accessible', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-login-shared-workspace-'))
+    directories.push(directory)
+    // Point at a path that does not exist → stat() throws ENOENT.
+    const missingRoot = join(directory, 'missing-root')
+    const configPath = join(directory, '.dsh-storage-db.json')
+    await writeFile(configPath, JSON.stringify({
+      type: 'sqlite',
+      sharedWorkspaceRoot: missingRoot,
+    }), { mode: 0o600 })
+    process.env.DSH_STORAGE_DB_CONFIG_PATH = configPath
+    const warnings: string[] = []
+
+    await expect(loadSharedWorkspaceRoot(m => warnings.push(m))).resolves.toBeUndefined()
+    expect(warnings.join(' ')).toMatch(/not accessible/)
+  })
+
+  it('fails safe with a warning for invalid JSON config', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-login-shared-workspace-'))
+    directories.push(directory)
+    const configPath = join(directory, '.dsh-storage-db.json')
+    await writeFile(configPath, '{not json', { mode: 0o600 })
+    process.env.DSH_STORAGE_DB_CONFIG_PATH = configPath
+    const warnings: string[] = []
+
+    await expect(loadSharedWorkspaceRoot(m => warnings.push(m))).resolves.toBeUndefined()
+    expect(warnings.join(' ')).toMatch(/invalid JSON/)
   })
 })

@@ -26,7 +26,8 @@
  * (api-proxy-workspace.spec.ts): only `workspaceId` groups a session into a
  * workspace's sessionIds; `cwd` alone leaves it ungrouped.
  */
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { access, chmod, mkdir, realpath, stat } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { OwnershipIndex } from './ownership.ts'
 
@@ -73,6 +74,35 @@ async function isDirectory(path: string): Promise<boolean> {
     return (await stat(path)).isDirectory()
   } catch {
     return false
+  }
+}
+
+/** per-user 沙箱权限位：拥有者可读写执行，其余人无权访问。 */
+const SANDBOX_MODE = 0o700
+
+/**
+ * 确保用户目录存在、是目录且当前进程可写。缺失则创建；已存在但不可写
+ * （例如被其它账号/更严格的 umask 建出）则尝试 chmod 修正后复验。
+ * chmod 失败（非目录 owner、只读文件系统）时抛错，让 provisioner 的
+ * best-effort 重试在下一次 /api 请求继续修复，而不是永久卡住该用户。
+ */
+async function ensureWritableDirectory(path: string): Promise<void> {
+  await mkdir(path, { recursive: true, mode: SANDBOX_MODE })
+  const writable = async (): Promise<boolean> => {
+    if (!(await isDirectory(path))) return false
+    try {
+      await access(path, fsConstants.W_OK)
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (await writable()) return
+  // 目录存在但不可写：尝试修正权限位再复验。对不是 owner 的目录 chmod
+  // 会抛 EPERM，交由调用方按 best-effort 处理。
+  await chmod(path, SANDBOX_MODE)
+  if (!(await writable())) {
+    throw new Error(`dsh-login: default workspace directory is not writable: ${path}`)
   }
 }
 
@@ -222,10 +252,14 @@ export class DefaultWorkspaceProvisioner {
     let workspaceId = this.pending.get(username)
     if (workspaceId === undefined) {
       const dir = this.workspaceDir(username)
-      await mkdir(dir, { recursive: true })
+      // 目录缺失则创建、不可写则修正权限；确保沙箱真能作为该用户的默认工作目录。
+      await ensureWritableDirectory(dir)
       const workspace = await registry.create(dir, this.deps.title ?? username)
       workspaceId = workspace.id
       this.pending.set(username, workspaceId)
+    } else {
+      // 已登记但目录权限可能被改动，刷新时一并修正（幂等）。
+      await ensureWritableDirectory(this.workspaceDir(username))
     }
     // Attribute the workspace itself (issue #11): the streaming guard checks
     // `workspaceId` args against the ownership index, so a provisioned

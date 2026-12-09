@@ -218,6 +218,35 @@ describe('createApiBridgeAuth (unit)', () => {
     }
   })
 
+  it('admits the Cordis workbench probes for an ordinary user (0.3.29)', async () => {
+    // These are the two boot-time RPCs that produced
+    // `forbidden: not permitted for this user` in the browser console:
+    //   [cordis-client-runner] syncing inspect providers failed
+    //   [ui-cordis] reading the Cordis inventory failed
+    const store = new SessionStore(3600)
+    const { token } = store.create('alice', false)
+    const wall = createApiBridgeAuth(unitDeps(store))
+    for (const endpoint of [
+      'dynamicCordisRunner.inventory',
+      'dynamicCordisRunner.syncInspectManifest',
+      'dynamicCordisRunner.getClientCode',
+    ]) {
+      const res = fakeResponse()
+      let innerRan = false
+      await wall(
+        fakeRequest(`dsh_session=${token}`, {
+          method: 'POST',
+          url: `/api/${endpoint}`,
+          body: JSON.stringify({ type: 'client-request', rpcId: 'rpc-1', method: endpoint, payload: {} }),
+        }) as never,
+        res as never,
+        async () => { innerRan = true },
+      )
+      expect(innerRan, `${endpoint} must be admitted for an ordinary user`).toBe(true)
+      expect(res.status).toBeUndefined()
+    }
+  })
+
   it('reports an unknown (renamed) method but stays silent for a known admin-only one', async () => {
     const store = new SessionStore(3600)
     const { token } = store.create('alice', false)
