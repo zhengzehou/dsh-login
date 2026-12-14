@@ -12,7 +12,7 @@ import type { Config } from './config.ts'
 import type { WebIdentity } from './web-auth.ts'
 import type { TrustedHosts } from './hosts.ts'
 import type { ExternalAuthConfig, FetchLike } from './external-auth.ts'
-import { fetchExternalSession, originFromRequest } from './external-auth.ts'
+import { fetchExternalSession, originFromRequest, pickExternalForRequest } from './external-auth.ts'
 import type { UserStore } from './users.ts'
 
 /**
@@ -235,6 +235,8 @@ export interface GatewayExternalDeps {
   } | undefined
   /** 外部接口配置，与 /api/auth/login 共用同一份。 */
   external?: ExternalAuthConfig | undefined
+  /** Loopback（localhost / 127.x / ::1）访问时改用这份接口地址；未配置则沿用 external。 */
+  externalLocalhost?: ExternalAuthConfig | undefined
   /** 自动信任成功校验请求的 Host（与登录接口同一套注册表）。 */
   hosts?: TrustedHosts | undefined
   autoTrust?: boolean | undefined
@@ -282,14 +284,18 @@ export function createGatewayHandler(
     }
     let token = extractSessionToken(req.headers.cookie)
     let session = token === undefined ? undefined : store.verify(token)
+    // 外部接口地址逐请求解析：浏览器以 localhost / 127.x / ::1 打开时用
+    // authApiLocalhostUrl，其余用 authApiUrl。两份都为空 = 本地用户库模式。
+    // 必须在每次请求内取，因为 Host 是请求级信息，启动时无法预知。
+    const external = pickExternalForRequest(deps.external, deps.externalLocalhost, req.headers)
     // Cookie 模式：嵌入场景下浏览器没有本地会话，但已在外站登录。拿浏览器
     // Cookie 去问外部接口；成功则就地签发 dsh_session 并继续服务，失败才跳
     // 登录页。本地会话一旦建立，后续请求不再调用外部接口。
-    if (session === undefined && config.authApiCookieMode && deps.external !== undefined) {
+    if (session === undefined && config.authApiCookieMode && external !== undefined) {
       try {
         const identityFromApi = await fetchExternalSession(
           req.headers,
-          { ...deps.external, method: config.authApiCheckMethod },
+          { ...external, method: config.authApiCheckMethod },
           deps.fetchImpl,
           originFromRequest(req.headers, serverProtocol),
         )
@@ -342,12 +348,12 @@ export function createGatewayHandler(
     // 变量并重算 peer，否则 index 注入与 UI gate 仍用旧角色。
     let refreshedPeer: unknown = undefined
     const refresh = async (): Promise<void> => {
-      if (!config.authApiRealtimeCheck || !config.authApiCookieMode || deps.external === undefined) return
+      if (!config.authApiRealtimeCheck || !config.authApiCookieMode || external === undefined) return
       let fresh: { username: string; isAdmin: boolean } | undefined
       try {
         const identityFromApi = await fetchExternalSession(
           req.headers,
-          { ...deps.external, method: config.authApiCheckMethod },
+          { ...external, method: config.authApiCheckMethod },
           deps.fetchImpl,
           originFromRequest(req.headers, serverProtocol),
         )

@@ -19,6 +19,7 @@ const base: Config = {
   apiBridgeAuth: true,
   uiRoleGate: true,
   authApiUrl: 'https://default.example.com/login',
+  authApiLocalhostUrl: '',
   authApiMethod: 'POST',
   authApiToken: 'default-token',
   authApiForwardHeaders: ['x-default'],
@@ -58,6 +59,15 @@ describe('applyEnvOverrides', () => {
 
   it('lets an explicit empty URL disable external mode', () => {
     expect(applyEnvOverrides(base, { [ENV_KEYS.authApiUrl]: '' }).authApiUrl).toBe('')
+  })
+
+  it('overrides the loopback-only endpoint independently of the primary one', () => {
+    const result = applyEnvOverrides(base, {
+      [ENV_KEYS.authApiLocalhostUrl]: ' http://localhost:5173/webapi/api/v1/dsh/auth/status ',
+    })
+    expect(result.authApiLocalhostUrl).toBe('http://localhost:5173/webapi/api/v1/dsh/auth/status')
+    expect(result.authApiUrl).toBe(base.authApiUrl)
+    expect(applyEnvOverrides(base, { [ENV_KEYS.authApiLocalhostUrl]: '' }).authApiLocalhostUrl).toBe('')
   })
 
   it('parses comma-separated lists and lets an empty value clear them', () => {

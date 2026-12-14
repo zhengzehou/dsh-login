@@ -73,8 +73,9 @@ describe('wire surface classification', () => {
     // change; a silent growth means the admin boundary moved.
     // 0.3.29: the 12 dynamicCordisRunner.* methods moved admin → user so the
     // in-app Cordis workbench boots for ordinary users without `forbidden`.
-    expect(USER_ALLOWED.size).toBe(158)
-    expect(ADMIN_ONLY_METHODS.size).toBe(105)
+    // 0.3.0-rc.1: wire 264 → 326; 69 new methods classified, 7 retired.
+    expect(USER_ALLOWED.size).toBe(189)
+    expect(ADMIN_ONLY_METHODS.size).toBe(136)
     expect(HOST_INTERNAL_METHODS.size).toBe(1)
   })
 
@@ -82,7 +83,7 @@ describe('wire surface classification', () => {
     const checkout = liveCheckout()
     if (checkout === undefined) {
       // No checkout on this machine: the vendored snapshot is the authority.
-      expect(snapshotMethods.length).toBe(264)
+      expect(snapshotMethods.length).toBe(326)
       return
     }
     const live = enumerateWireSurface(checkout)
@@ -105,9 +106,11 @@ describe('wire surface classification', () => {
     // The three symptoms: choosing a model, adding a workspace directory, and
     // the settings→models provider catalog.
     for (const method of [
-      'session.modelCatalog',
+      // 0.3.0 renamed these two from `session.modelCatalog` /
+      // `session.initializeDefaultModel` into the `models` namespace.
+      'models.catalog',
       'session.selectModel',
-      'session.initializeDefaultModel',
+      'models.initializeDefaultModel',
       'llm.listProviders',
       'llm.listConfigurableProviders',
       'llm.discoverModels',
@@ -144,7 +147,7 @@ describe('wire surface classification', () => {
     for (const method of [
       'credentials.set', 'settings.update', 'agentPresets.select',
       'pluginManager.installBundle', 'pluginMarket.setIndexes',
-      'account.startSignIn', 'pluginInventory.list', 'claudeCodeMods.watchBand',
+      'account.startSignIn', 'pluginInventory.list', 'deviceHub.requestLogout',
     ]) {
       expect(isUserAllowed(method)).toBe(false)
       expect(classifyWireMethod(method)).toBe('admin')

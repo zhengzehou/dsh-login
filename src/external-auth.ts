@@ -53,6 +53,48 @@ export function resolveAuthUrl(raw: string, origin?: string): URL {
   throw new ExternalAuthError('外部登录接口地址无效')
 }
 
+/**
+ * Host 头是否为 loopback —— `localhost`、`127.x.x.x`、`::1`（可带端口、可带方括号）。
+ *
+ * 浏览器访问 `http://localhost:3080` 与部署后经域名访问是两个完全不同的外部
+ * 系统地址：前者通常指向本机开发服务器（如 databuff 的 5173），后者指向同站
+ * 反向代理路径。因此外部接口地址必须按请求 Host 区分，不能只在启动时定死。
+ */
+export function isLoopbackHostHeader(host: string | string[] | undefined): boolean {
+  const raw = Array.isArray(host) ? host[0] : host
+  if (typeof raw !== 'string' || raw.trim() === '') return false
+  const bare = raw.trim().toLowerCase()
+  let hostname: string
+  if (bare.startsWith('[')) {
+    const end = bare.indexOf(']')
+    hostname = end === -1 ? bare.slice(1) : bare.slice(1, end)
+  } else if ((bare.match(/:/g) ?? []).length > 1) {
+    // 未加方括号的 IPv6 字面量（如 `::1`）：冒号不止一个，整串就是主机名。
+    hostname = bare
+  } else {
+    hostname = bare.split(':')[0] ?? ''
+  }
+  if (hostname === 'localhost' || hostname === '::1' || hostname === '0:0:0:0:0:0:0:1') return true
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
+}
+
+/**
+ * 按当前请求选择外部接口配置：loopback 访问优先用 `localhost` 那份，其余用
+ * `primary`。未配置的那份为 undefined，意味着该场景保持本地用户库校验。
+ *
+ * @param primary - 普通（域名 / 反代）场景的配置，来自 `authApiUrl`。
+ * @param localhost - loopback 场景的配置，来自 `authApiLocalhostUrl`。
+ * @param headers - 当前请求头（只读 host）。
+ */
+export function pickExternalForRequest(
+  primary: ExternalAuthConfig | undefined,
+  localhost: ExternalAuthConfig | undefined,
+  headers: HeaderSource,
+): ExternalAuthConfig | undefined {
+  if (localhost !== undefined && isLoopbackHostHeader(headers.host)) return localhost
+  return primary
+}
+
 /** 外部接口的完整调用配置，由 plugin config 组装。 */
 export interface ExternalAuthConfig {
   /** 接口地址（含 scheme 的绝对 URL）。 */

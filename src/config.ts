@@ -108,6 +108,13 @@ export interface Config {
    * 而不是发会话 Cookie。接口只由服务端调用，凭据与 token 不下发浏览器。
    */
   authApiUrl: string
+  /**
+   * Loopback 场景（浏览器用 localhost / 127.x / ::1 打开 DSH）专用的接口地址。
+   * 非空时，Host 为 loopback 的请求改用它；留空则 loopback 也走 `authApiUrl`。
+   * 典型用法：`http://localhost:5173/webapi/api/v1/dsh/auth/status` —— 本机开发
+   * 时外部系统在另一个端口，相对路径会打到 DSH 自己而不是外部系统。
+   */
+  authApiLocalhostUrl: string
   /** 调用外部接口的 HTTP 方法：POST（默认，凭证在 JSON body）或 GET（凭证在 query）。 */
   authApiMethod: string
   /** 非空时附加 `Authorization: Bearer <token>` 请求头。 */
@@ -172,6 +179,7 @@ export const Config: z<Config> = z.object({
   apiBridgeAuth: z.boolean().default(true),
   uiRoleGate: z.boolean().default(true),
   authApiUrl: z.string().default(''),
+  authApiLocalhostUrl: z.string().default(''),
   authApiMethod: z.string().default('POST'),
   authApiToken: z.string().default(''),
   authApiForwardHeaders: z.array(String).default([]),

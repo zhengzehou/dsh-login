@@ -18,10 +18,20 @@
  * page all landed on a `forbidden` envelope for ordinary users).
  *
  * The lists below are transcribed from the typert wire registry of DSH
- * 0.2.3-alpha.1 (`TypertRemoteMap`, one `'<namespace>/<method>'` key per
- * endpoint, 264 in total). The 0.2.2 line was 226 methods (byte-identical
- * across rc.3 → rc.4 → rc.5); alpha.1 adds 38 and removes one
- * (`forgePanel.branches`). The additions are four new namespaces —
+ * 0.3.0-rc.1 (`TypertRemoteMap`, one `'<namespace>/<method>'` key per
+ * endpoint, 326 in total). The 0.2.3 line was 264 methods; 0.3.0 adds 69 and
+ * retires 7 (`session.modelCatalog` / `session.initializeDefaultModel` moved
+ * to `models.catalog` / `models.initializeDefaultModel`, the three
+ * `session.*WorkspacePath*` reads and `claudeCodeMods.pressBand`/`watchBand`
+ * were dropped). The 0.3.0 additions include the device Hub (`deviceHub.*`),
+ * connector management (`connectors.*`), the exec-host directory picker
+ * (`execHostOption.*`), desktop file opens, Office preview (`officePreview.*`),
+ * read-aloud and application-cast namespaces — host-configuration and device
+ * namespaces are admin-only, session-scoped preview/catalog methods are user.
+ *
+ * The 0.2.3-alpha.1 baseline that introduced this exhaustive approach was
+ * 264 methods; alpha.1 added 38 and removed one (`forgePanel.branches`).
+ * The additions were four new namespaces —
  * `connectorAccounts` (host connector credentials), `remoteConnection`
  * (pairing/QR login and host network exposure), `pluginEvents` (the live
  * plugin-graph stream) and `sessionStatus` (the per-session read/unread mark
@@ -50,7 +60,7 @@
 export interface AuthUser { username: string; isAdmin: boolean }
 
 /** DSH release the snapshots in this file were transcribed from. */
-export const WIRE_SURFACE_DSH_VERSION = '0.2.3-alpha.2'
+export const WIRE_SURFACE_DSH_VERSION = '0.3.0-rc.1'
 
 /**
  * The user-facing wire surface: every method an ordinary (non-admin) user may
@@ -76,38 +86,21 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // picker; `canOpenWorkspacePath`/`openWorkspacePath`/
   // `workspacePathApplications` back the "open folder" flow; `control` is the
   // per-session steering stream; `projections` is the timeline projection.
-  'session.attachment', 'session.cancel', 'session.canOpenWorkspacePath',
-  'session.control', 'session.create', 'session.events', 'session.follow',
-  'session.fork', 'session.initializeDefaultModel', 'session.list',
-  'session.modelCatalog', 'session.observeEvent', 'session.observeProjections',
-  'session.observeState', 'session.openWorkspacePath', 'session.page',
-  'session.projections', 'session.prompt', 'session.rename', 'session.search',
-  'session.selectModel', 'session.state', 'session.updateQueue', 'session.wait',
-  'session.workspacePathApplications',
   // ── workspace: the sidebar tree (read + the user's own mutations) ─────────
   // `follow` is the tree snapshot stream (the old `workspace.list`); every
   // mutation carries ids the guard ownership-checks.
-  'workspace.archiveSession', 'workspace.create', 'workspace.delete',
-  'workspace.follow', 'workspace.insertBefore', 'workspace.insertSessionBefore',
-  'workspace.pinSession', 'workspace.rename', 'workspace.unarchiveSession',
-  'workspace.unpinSession',
   // ── goals: per-session goal tracking (renamed from `goal.*`) ──────────────
-  'goals.clear', 'goals.complete', 'goals.create', 'goals.edit', 'goals.get',
-  'goals.pause', 'goals.resume',
   // ── subagents: the caller's own agent subtree ─────────────────────────────
   // 0.2.2-rc.2 renames `interruptByParent` → `interruptByUser` (the human
   // interrupting their own tree; same session scope).
-  'subagents.interruptByUser', 'subagents.prompt',
   // ── agentTeams: the caller's own root session's Team mode ─────────────────
   // 0.2.2-rc.2 adds the single-method namespace: toggling Team tools for the
   // root Session (`agentId: SessionId`, resolved and ownership-checked like
   // `session.*`; descendants are rejected server-side).
-  'agentTeams.setEnabled',
   // ── actionCards: user actions on in-chat cards ─────────────────────────────
   // `act` applies one verb to one card of the displayed Session; the Gateway
   // resolves `agent` server-side from the Session id, so it reaches only the
   // caller's own conversation (same trust shape as `terminal.*`).
-  'actionCards.act',
   // ── forgePanel: the per-session git worktree / change-request panel ────────
   // Every method below is Session-scoped (first wire arg `sessionId: SessionId`,
   // a resource the Gateway resolves and the remote guard ownership-checks): it
@@ -133,30 +126,11 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // here (`changesLens`, `extensions`, `revisit`, `worktreeBases`) are
   // Session-scoped reads like their neighbours. `forgePanel.branches` was
   // retired upstream in this release.
-  'forgePanel.cancelWorktree',
-  'forgePanel.changeRequestChecks', 'forgePanel.changeRequestCommits',
-  'forgePanel.changeRequestDiff', 'forgePanel.changeRequestReview',
-  'forgePanel.changeRequestReviewWrite', 'forgePanel.changeRequestStates',
-  'forgePanel.changeRequestText', 'forgePanel.changeRequestViewed',
-  'forgePanel.changesLens',
-  'forgePanel.continueInProject', 'forgePanel.diffBases',
-  'forgePanel.dismiss', 'forgePanel.extensions', 'forgePanel.follow',
-  'forgePanel.localCommits', 'forgePanel.localDiff', 'forgePanel.localText',
-  'forgePanel.markReady', 'forgePanel.merge', 'forgePanel.refresh',
-  'forgePanel.requestReviews', 'forgePanel.requestWorktree',
-  'forgePanel.restoreWorktree', 'forgePanel.retryWorktree',
-  'forgePanel.rerunChecks', 'forgePanel.reviewerCandidates',
-  'forgePanel.revisit', 'forgePanel.setFileViewed', 'forgePanel.stopCreation',
-  'forgePanel.submitReview', 'forgePanel.track',
-  'forgePanel.updateBranch', 'forgePanel.worktreeBases', 'forgePanel.worktreeCleanup',
   // ── llm: the provider/model catalogs the picker renders ───────────────────
   // (`llm.providers`/`llm.models` never existed on this wire line; these are
   // the real names — discovery is what settings→models failed on in issue #4.)
-  'llm.discoverModels', 'llm.listConfigurableProviders', 'llm.listProviders',
   // ── skills: the slash-command skill list (`skills.list`) ──────────────────
-  'skills.list',
   // ── job: the background job controller ────────────────────────────────────
-  'job.follow', 'job.kill', 'job.list',
   // ── terminal: the sidebar terminal ────────────────────────────────────────
   // Every method is session-agent-scoped by the Gateway (the `agent` argument
   // is supplied server-side, never by the browser), so it stays inside the
@@ -166,25 +140,16 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // user terminals run with the execution environment's system-user
   // permissions (no Agent sandbox); a stricter deployment subtracts these
   // (docs/adapt-dsh-0.1.6-alpha.2.md §4).
-  'terminal.attach', 'terminal.close', 'terminal.create', 'terminal.environment',
-  'terminal.list', 'terminal.rename', 'terminal.retain', 'terminal.shells',
-  'terminal.watch',
   // ── remoteAccess: the client's own grant snapshot stream ──────────────────
   // The gateway always allows it and it answers with only the caller's own
   // grants, so admitting it keeps the mount silent on every page load.
-  'remoteAccess.follow',
   // ── document preview: read-only Files surface + Office rendering kit ───────
   // Each call carries the scoped session identity (workspaceFileScopeId),
   // resolved and ownership-checked by the Gateway. No write method is exposed.
   // 0.2.2-rc.2 renames `officeToPdf` → `officeKit` (same two methods, same
   // `workspaceFileScopeId` scope).
-  'workspaceFiles.changes', 'workspaceFiles.list', 'workspaceFiles.read',
-  'workspaceFiles.readBytes', 'workspaceFiles.search', 'workspaceFiles.stat',
-  'officeKit.generation', 'officeKit.render',
   // ── speech: per-user dictation preferences + transcription ────────────────
   // `configure` persists the caller's own recognizer settings.
-  'speech.cancelPreparation', 'speech.catalog', 'speech.configure',
-  'speech.follow', 'speech.prepare', 'speech.transcribe',
   // ── schedule: the user's own scheduled runs ───────────────────────────────
   // 0.2.2-alpha.3 reshaped the surface: the retired `update`/`delete` pair is
   // folded into `edit` (one call updates or deletes a task), and `create`,
@@ -194,9 +159,6 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // addressed by id on the Host's shared schedule domain (upstream models no
   // per-task ownership — the pre-existing reads already expose it), and the
   // host-wide sweep `deleteInactive` stays admin-only.
-  'schedule.catalog', 'schedule.create', 'schedule.deliveryLimits',
-  'schedule.edit', 'schedule.history', 'schedule.list', 'schedule.run',
-  'schedule.view',
   // ── composer + pickers the GUI calls on ordinary-user pages ───────────────
   // `directoryPicker.*` is the "add workspace" directory chooser
   // (`ui-workspace/src/client/navigation.ts`), i.e. issue #4 symptom 1. It is
@@ -205,28 +167,17 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // dangerous half — registering the picked directory — stays guarded:
   // `workspace.create` is confined to the caller's sandbox by the workspace
   // mutation guard, so a pick outside it is rejected at that call, not here.
-  'commands.execute', 'commands.list',
-  'directoryPicker.createDirectory', 'directoryPicker.list', 'directoryPicker.pick',
   // ── attachments, references, feedback, telemetry ──────────────────────────
-  'fileReferences.list', 'fileUploads.upload',
-  'messageFeedback.delete', 'messageFeedback.list', 'messageFeedback.put',
-  'sessionFeedback.record',
-  'sessionReferenceResolver.candidates',
   // `permissionPresets.set` (0.2.3-alpha.1) switches the approval policy of the
   // caller's own Session through `switchPreset`; `sessionStatus.mark` /
   // `sessionStatus.follow` read and write the per-Session read/unread state
   // (the Gateway resolves `sessionId` and `ctx.remoteAccess.allows` filters the
   // stream), so both stay inside the same per-user scope as `session.*`.
-  'permissionPresets.catalog', 'permissionPresets.set',
-  'sessionStatus.follow', 'sessionStatus.mark',
-  'productAnalytics.enabled', 'productAnalytics.report', 'productAnalytics.watchPolicy',
   // ── chain-of-thought translation (a per-user reading aid) ─────────────────
-  'cotTranslation.limits', 'cotTranslation.translate',
   // ── pluginRecommendations: the enable-official-plugin card's text ──────────
   // `describe` reads the catalog text behind one logged card; `agent` is
   // Gateway-resolved and the `callId` must name a live card of that Session,
   // so it is session-scoped like `actionCards.act`.
-  'pluginRecommendations.describe',
   // ── dynamicCordisRunner: the in-app Cordis plugin workbench ──────────────
   // Deployment policy (dsh-login 0.3.29): this namespace runs host-side plugin
   // code through an in-browser workbench. Upstream classifies the whole
@@ -236,17 +187,8 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // the host. Only enable this where all users are trusted operators (the
   // allow-list is global, not per-user). The rest of the admin surface stays
   // closed. See README.zh.md「Cordis 工作台」.
-  'dynamicCordisRunner.getClientCode', 'dynamicCordisRunner.inventory',
-  'dynamicCordisRunner.invoke', 'dynamicCordisRunner.reportClientGuardFailure',
-  'dynamicCordisRunner.reportRenderFailure',
-  'dynamicCordisRunner.resolveInspectQuery',
-  'dynamicCordisRunner.resolveRequestRun', 'dynamicCordisRunner.runHostHalf',
-  'dynamicCordisRunner.settleUserRun', 'dynamicCordisRunner.stopFromPanel',
-  'dynamicCordisRunner.syncInspectManifest', 'dynamicCordisRunner.undefineFromPanel',
   // ── the agent's ask-the-user dialog ───────────────────────────────────────
-  'userQuestions.answer', 'userQuestions.attachWait',
   // ── toolResults: the Session's own tool-result trajectory stream ──────────
-  'toolResults.watch',
   // ── deepseek-chat-import: the conversation-archive importer's limits ───────
   // 0.2.2-rc.3 adds the chat-import feature (#8342). `limits` reports the
   // upload constraints the browser checks before posting an exported archive;
@@ -256,7 +198,44 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // schedule/session catalog reads. The archive upload itself is an HTTP POST
   // route (`/api/deepseek-chat-import/archive`), not a wire method, so it is
   // outside this registry's scope.
-  'deepseekChatImport.limits',
+  'actionCards.act', 'agentTeams.setEnabled', 'appCast.dismiss', 'appCast.events', 'appCast.retry',
+  'commands.execute', 'commands.list', 'cotTranslation.limits', 'cotTranslation.translate', 'deepseekChatImport.limits',
+  'desktopFiles.applications', 'desktopFiles.canOpen', 'desktopFiles.open', 'directoryPicker.createDirectory', 'directoryPicker.list',
+  'directoryPicker.pick', 'dynamicCordisRunner.getClientCode', 'dynamicCordisRunner.inventory', 'dynamicCordisRunner.invoke', 'dynamicCordisRunner.reportClientGuardFailure',
+  'dynamicCordisRunner.reportRenderFailure', 'dynamicCordisRunner.resolveInspectQuery', 'dynamicCordisRunner.resolveRequestRun', 'dynamicCordisRunner.runHostHalf', 'dynamicCordisRunner.settleUserRun',
+  'dynamicCordisRunner.stopFromPanel', 'dynamicCordisRunner.syncInspectManifest', 'dynamicCordisRunner.undefineFromPanel', 'fileReferences.list', 'fileUploads.upload',
+  'forgePanel.cancelWorktree', 'forgePanel.changeRequestChecks', 'forgePanel.changeRequestCommits', 'forgePanel.changeRequestDiff', 'forgePanel.changeRequestReview',
+  'forgePanel.changeRequestReviewWrite', 'forgePanel.changeRequestStates', 'forgePanel.changeRequestText', 'forgePanel.changeRequestViewed', 'forgePanel.changesLens',
+  'forgePanel.continueInProject', 'forgePanel.diffBases', 'forgePanel.dismiss', 'forgePanel.extensions', 'forgePanel.follow',
+  'forgePanel.localCommits', 'forgePanel.localDiff', 'forgePanel.localText', 'forgePanel.markReady', 'forgePanel.merge',
+  'forgePanel.refresh', 'forgePanel.requestReviews', 'forgePanel.requestWorktree', 'forgePanel.rerunChecks', 'forgePanel.restoreWorktree',
+  'forgePanel.retryWorktree', 'forgePanel.reviewerCandidates', 'forgePanel.revisit', 'forgePanel.setFileViewed', 'forgePanel.stopCreation',
+  'forgePanel.submitReview', 'forgePanel.track', 'forgePanel.updateBranch', 'forgePanel.worktreeBases', 'forgePanel.worktreeCleanup',
+  'frameForwarding.events', 'frameForwarding.viewport', 'goals.clear', 'goals.complete', 'goals.create',
+  'goals.edit', 'goals.get', 'goals.pause', 'goals.resume', 'job.follow',
+  'job.kill', 'job.list', 'llm.discoverModels', 'llm.listConfigurableProviders', 'llm.listProviders',
+  'messageFeedback.delete', 'messageFeedback.list', 'messageFeedback.put', 'models.catalog', 'models.initializeDefaultModel',
+  'officeKit.generation', 'officeKit.render', 'officePreview.availability', 'officePreview.command', 'officePreview.events',
+  'officePreview.info', 'officePreview.input', 'officePreview.open', 'officePreview.pagePreview', 'officePreview.paint',
+  'officePreview.part', 'officePreview.presentation', 'officePreview.reconnect', 'officePreview.release', 'officePreview.retain',
+  'officePreview.selection', 'officePreview.values', 'officePreview.viewport', 'permissionPresets.catalog', 'permissionPresets.set',
+  'pluginRecommendations.describe', 'productAnalytics.enabled', 'productAnalytics.report', 'productAnalytics.watchPolicy', 'readAloud.configure',
+  'readAloud.follow', 'readAloud.plan', 'readAloud.sample', 'readAloud.synthesize', 'remoteAccess.follow',
+  'schedule.catalog', 'schedule.create', 'schedule.deliveryLimits', 'schedule.edit', 'schedule.history',
+  'schedule.list', 'schedule.run', 'schedule.view', 'session.attachment', 'session.cancel',
+  'session.control', 'session.create', 'session.events', 'session.follow', 'session.fork',
+  'session.list', 'session.observeEvent', 'session.observeProjections', 'session.observeState', 'session.page',
+  'session.projections', 'session.prompt', 'session.rename', 'session.search', 'session.selectModel',
+  'session.state', 'session.updateQueue', 'session.wait', 'sessionAutoResume.decide', 'sessionAutoResume.watch',
+  'sessionFeedback.record', 'sessionReferenceResolver.candidates', 'sessionStatus.follow', 'sessionStatus.mark', 'skills.list',
+  'speech.cancelPreparation', 'speech.catalog', 'speech.configure', 'speech.follow', 'speech.prepare',
+  'speech.transcribe', 'subagents.interruptByUser', 'subagents.prompt', 'subagents.selectModelByUser', 'terminal.attach',
+  'terminal.close', 'terminal.create', 'terminal.environment', 'terminal.handBack', 'terminal.list',
+  'terminal.rename', 'terminal.retain', 'terminal.shells', 'terminal.watch', 'toolResults.watch',
+  'userQuestions.answer', 'userQuestions.attachWait', 'workspace.archiveAllSessions', 'workspace.archiveSession', 'workspace.create',
+  'workspace.delete', 'workspace.follow', 'workspace.insertBefore', 'workspace.insertSessionBefore', 'workspace.pinSession',
+  'workspace.rename', 'workspace.unarchiveSession', 'workspace.unpinSession', 'workspaceFiles.changes', 'workspaceFiles.list',
+  'workspaceFiles.read', 'workspaceFiles.readBytes', 'workspaceFiles.search', 'workspaceFiles.stat'
 ])
 
 /**
@@ -288,43 +267,20 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
  *    a deliberate deployment policy; it remains admin-only upstream.
  */
 export const ADMIN_ONLY_METHODS: ReadonlySet<string> = new Set([
-  'account.cancelSignIn', 'account.getBalance', 'account.getNotificationContent',
-  'account.getNotifications', 'account.getProfile', 'account.getState',
-  'account.hasRunningAccountTasks', 'account.reportNotificationEvent',
-  'account.signOut', 'account.startSignIn', 'account.watch', 'account.watchExpiry',
-  'agentPresets.list', 'agentPresets.read', 'agentPresets.select',
-  'claudeCodeMods.pressBand', 'claudeCodeMods.watchBand',
-  'credentials.describe', 'credentials.set', 'credentials.unset',
   // dynamicCordisRunner.* moved to USER_ALLOWED in 0.3.29 (see its note there).
   // ── mcpManager: host-wide MCP server lifecycle (0.2.2-rc.2) ────────────────
   // Probe by server name, restart, and watch every managed server's view.
   // MCP servers are instance configuration, so the whole namespace is
   // operator territory (same reasoning as `settings.*`).
-  'mcpManager.probe', 'mcpManager.restart', 'mcpManager.watch',
   // ── web: the host's search/fetch provider registry (0.2.2-rc.2) ────────────
   // `listProviders` is read-only, but it enumerates the instance's registered
   // web providers — a host configuration view; the selection itself lives in
   // settings, which is already admin-only.
-  'web.listProviders',
-  'pluginInventory.list',
-  'pluginManager.cancelInstall', 'pluginManager.inspect',
-  'pluginManager.installBundle', 'pluginManager.listBundles',
-  'pluginManager.listPlugins', 'pluginManager.listVersionExemptions',
-  'pluginManager.listVersions', 'pluginManager.readBundleDetail',
-  'pluginManager.registries', 'pluginManager.removeBundle',
-  'pluginManager.setBundleEnabled', 'pluginManager.setPluginEnabled',
-  'pluginManager.setVersionExemption', 'pluginManager.updateBundle', 'pluginManager.waitForInstall',
-  'pluginMarket.listIndexes', 'pluginMarket.readEntryDetail', 'pluginMarket.search', 'pluginMarket.setIndexes',
-  'pluginRegistryProbe.fastest',
   // ── cuaAccess: host-native permission and application consent controls ────
   // The whole surface drives the HOST machine (macOS privacy prompts through
   // the native helper, the shared application-consent store, and the
   // host-wide PTC profile edit behind `enablePersistentPtc`), so it stays
   // operator territory even though the client page lives in a Session.
-  'cuaAccess.applicationIcons', 'cuaAccess.applications',
-  'cuaAccess.enablePersistentPtc', 'cuaAccess.openSettings',
-  'cuaAccess.ptcConfiguration', 'cuaAccess.requestPermission',
-  'cuaAccess.retryApproval', 'cuaAccess.revoke', 'cuaAccess.systemStatus',
   // ── liveshareShares: the host's share publishing and relay management ──────
   // Upstream declares the whole surface the "Owner-only Remote surface over
   // the share-management operations": publishing Sessions to external viewers
@@ -333,54 +289,56 @@ export const ADMIN_ONLY_METHODS: ReadonlySet<string> = new Set([
   // multi-user deployment (external exposure + host-wide state), so the whole
   // namespace stays admin-side; a future user-scoped subset would need
   // per-share ownership checks dsh-login does not model yet.
-  'liveshareShares.addSessions', 'liveshareShares.audit', 'liveshareShares.capabilities',
-  'liveshareShares.create', 'liveshareShares.identity',
-  'liveshareShares.list', 'liveshareShares.relay',
-  'liveshareShares.setCapabilities', 'liveshareShares.setRelay',
-  'liveshareShares.stop', 'liveshareShares.testPublish',
-  'liveshareShares.testRelay', 'liveshareShares.updatePermissions',
   // `deleteInactive` sweeps every ended task across the whole Host domain
   // (no Session scope on the wire), so it is an operator action even though
   // the rest of `schedule.*` is the caller's own surface.
-  'schedule.deleteInactive',
   // ── 0.2.3-alpha.1: the global code-host review controller ────────────────
   // The `review*` family is the same forge panel service, but addressed by
   // repository URL with no Session resource: it lists, reads, stages and
   // SUBMITS/MERGES pull requests through the host's own code-host credentials
   // (`reviewMerge`, `reviewRerunChecks`), i.e. it can touch repositories no
   // Session owns. Operator territory, like `liveshareShares.*`.
-  'forgePanel.reviewChangeRequest', 'forgePanel.reviewChecks',
-  'forgePanel.reviewCommits', 'forgePanel.reviewCount',
-  'forgePanel.reviewDescription', 'forgePanel.reviewDiff',
-  'forgePanel.reviewLists', 'forgePanel.reviewMarkReady',
-  'forgePanel.reviewMerge', 'forgePanel.reviewPoll',
-  'forgePanel.reviewRefresh', 'forgePanel.reviewRequestReviews',
-  'forgePanel.reviewRerunChecks', 'forgePanel.reviewReviewerCandidates',
-  'forgePanel.reviewSetViewed', 'forgePanel.reviewStage',
-  'forgePanel.reviewSubmit', 'forgePanel.reviewText',
-  'forgePanel.reviewThreadWrite', 'forgePanel.reviewThreads',
-  'forgePanel.reviewUpdateBranch', 'forgePanel.reviewViewed',
   // ── connectorAccounts: host connector credentials (0.2.3-alpha.1) ────────
   // Start/cancel/watch the sign-in flows of the host's configured connectors
   // (code host, cloud storage, …); the tokens belong to the instance, not to a
   // browser user.
-  'connectorAccounts.cancel', 'connectorAccounts.start',
-  'connectorAccounts.watch',
   // ── remoteConnection: host network pairing (0.2.3-alpha.1) ───────────────
   // Pairing requests, QR/login URLs and connection status of the Host's
   // remote-access service: exposing the host to other devices is operator
   // territory (the same boundary `liveshareShares.*` sits behind).
-  'remoteConnection.cancel', 'remoteConnection.create',
-  'remoteConnection.decidePairing', 'remoteConnection.loginUrl',
-  'remoteConnection.pairingRequests', 'remoteConnection.status',
   // ── pluginEvents: the host plugin-graph stream (0.2.3-alpha.1) ───────────
   // `follow` streams every plugin-graph/rebuild event of the instance (the
   // client-hmr surface). In a multi-user deployment the boot manifest is what
   // dsh-login's whole-UI role gate filters, so handing non-admins the live
   // graph would let them re-activate bundles the gate omits; admin-only.
-  'pluginEvents.follow',
-  'settings.describe', 'settings.mutate', 'settings.openSettingsDocument',
-  'settings.replace', 'settings.update',
+  'account.cancelSignIn', 'account.getBalance', 'account.getNotificationContent', 'account.getNotifications', 'account.getProfile',
+  'account.getState', 'account.hasRunningAccountTasks', 'account.reportNotificationEvent', 'account.signOut', 'account.startSignIn',
+  'account.watch', 'account.watchExpiry', 'agentPresets.composed', 'agentPresets.list', 'agentPresets.read',
+  'agentPresets.select', 'connectorAccounts.cancel', 'connectorAccounts.start', 'connectorAccounts.watch', 'connectors.importServers',
+  'connectors.removeServer', 'connectors.saveServer', 'connectors.scanImports', 'connectors.setServerEnabled', 'connectors.watchServers',
+  'credentials.describe', 'credentials.set', 'credentials.unset', 'cuaAccess.animationsAvailable', 'cuaAccess.applicationIcons',
+  'cuaAccess.applications', 'cuaAccess.enablePersistentPtc', 'cuaAccess.openSettings', 'cuaAccess.previewAvailable', 'cuaAccess.ptcConfiguration',
+  'cuaAccess.requestPermission', 'cuaAccess.retryApproval', 'cuaAccess.revoke', 'cuaAccess.sessionAppIcon', 'cuaAccess.sessionApps',
+  'cuaAccess.setSystemInputBlocked', 'cuaAccess.systemInputConfiguration', 'cuaAccess.systemStatus', 'deviceHub.list', 'deviceHub.presence',
+  'deviceHub.reportBrowserDetails', 'deviceHub.reportRecognition', 'deviceHub.requestLogout', 'execHostOption.clearSelection', 'execHostOption.listDirectories',
+  'execHostOption.setSelection', 'execHostOption.state', 'forgePanel.hostReadiness', 'forgePanel.localWrite', 'forgePanel.providerHosts',
+  'forgePanel.reviewActivity', 'forgePanel.reviewChangeRequest', 'forgePanel.reviewChangeState', 'forgePanel.reviewChecks', 'forgePanel.reviewComment',
+  'forgePanel.reviewCommits', 'forgePanel.reviewCount', 'forgePanel.reviewDescription', 'forgePanel.reviewDiff', 'forgePanel.reviewLists',
+  'forgePanel.reviewMarkReady', 'forgePanel.reviewMerge', 'forgePanel.reviewPoll', 'forgePanel.reviewRefresh', 'forgePanel.reviewRequestReviews',
+  'forgePanel.reviewRerunChecks', 'forgePanel.reviewReviewerCandidates', 'forgePanel.reviewSetAutoMerge', 'forgePanel.reviewSetViewed', 'forgePanel.reviewStage',
+  'forgePanel.reviewSubmit', 'forgePanel.reviewText', 'forgePanel.reviewThreadWrite', 'forgePanel.reviewThreads', 'forgePanel.reviewUpdateBranch',
+  'forgePanel.reviewViewed', 'forgePanel.setAutoMerge', 'liveshareShares.addSessions', 'liveshareShares.audit', 'liveshareShares.capabilities',
+  'liveshareShares.create', 'liveshareShares.identity', 'liveshareShares.list', 'liveshareShares.reconnect', 'liveshareShares.relay',
+  'liveshareShares.removeSessions', 'liveshareShares.setCapabilities', 'liveshareShares.setPrimarySession', 'liveshareShares.setRelay', 'liveshareShares.stop',
+  'liveshareShares.testPublish', 'liveshareShares.testRelay', 'liveshareShares.updatePermissions', 'mcpManager.probe', 'mcpManager.restart',
+  'mcpManager.watch', 'pluginEvents.follow', 'pluginInventory.list', 'pluginManager.cancelInstall', 'pluginManager.inspect',
+  'pluginManager.installBundle', 'pluginManager.listBundles', 'pluginManager.listPlugins', 'pluginManager.listVersionExemptions', 'pluginManager.listVersions',
+  'pluginManager.readBundleDetail', 'pluginManager.registries', 'pluginManager.removeBundle', 'pluginManager.setBundleEnabled', 'pluginManager.setPluginEnabled',
+  'pluginManager.setVersionExemption', 'pluginManager.updateBundle', 'pluginManager.waitForInstall', 'pluginMarket.listIndexes', 'pluginMarket.readEntryDetail',
+  'pluginMarket.search', 'pluginMarket.setIndexes', 'pluginRegistryProbe.fastest', 'remoteConnection.cancel', 'remoteConnection.create',
+  'remoteConnection.decidePairing', 'remoteConnection.loginUrl', 'remoteConnection.pairingRequests', 'remoteConnection.status', 'schedule.deleteInactive',
+  'settings.describe', 'settings.mutate', 'settings.openSettingsDocument', 'settings.replace', 'settings.update',
+  'web.listProviders'
 ])
 
 /**
@@ -390,7 +348,7 @@ export const ADMIN_ONLY_METHODS: ReadonlySet<string> = new Set([
  * users and deliberately not advertised anywhere.
  */
 export const HOST_INTERNAL_METHODS: ReadonlySet<string> = new Set([
-  'workspace.initializeDefault',
+  'workspace.initializeDefault'
 ])
 
 /**

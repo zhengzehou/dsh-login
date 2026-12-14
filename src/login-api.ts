@@ -15,7 +15,7 @@ import type { SessionStore } from './session.ts'
 import type { UserStore } from './users.ts'
 import type { TrustedHosts } from './hosts.ts'
 import type { ExternalAuthConfig, FetchLike } from './external-auth.ts'
-import { fetchExternalIdentity, originFromRequest } from './external-auth.ts'
+import { fetchExternalIdentity, originFromRequest, pickExternalForRequest } from './external-auth.ts'
 import { readBody, sendJson } from './http-json.ts'
 import { buildCookieHeader, buildClearCookieHeader, extractSessionToken } from './auth.ts'
 import { loginPath } from './mount-path.ts'
@@ -35,6 +35,11 @@ export interface LoginDeps {
    * 调用该接口取回身份；为空时保持原来的本地多用户流程。
    */
   external?: ExternalAuthConfig | undefined
+  /**
+   * Loopback（localhost / 127.x / ::1）访问时改用的接口地址。非空时本机访问
+   * 走它，其余访问仍走 `external`；两者都为空 = 本地多用户流程。
+   */
+  externalLocalhost?: ExternalAuthConfig | undefined
   /** 校验失败时回给前端的登录页地址；前端据此跳转。 */
   loginRedirectUrl?: string | undefined
   /** 测试注入的 fetch 实现；生产不设置。 */
@@ -83,12 +88,14 @@ export function createLoginHandler(deps: LoginDeps): WebRoute['handler'] {
 
     let username: string
     let isAdmin: boolean
-    if (deps.external !== undefined) {
+    // 按本次请求的 Host 选接口：localhost / 127.x / ::1 用本机专用地址。
+    const external = pickExternalForRequest(deps.external, deps.externalLocalhost, req.headers)
+    if (external !== undefined) {
       try {
         const identity = await fetchExternalIdentity(
           creds,
           req.headers as Record<string, string | string[] | undefined>,
-          deps.external,
+          external,
           deps.fetchImpl,
           originFromRequest(req.headers as Record<string, string | string[] | undefined>),
         )
@@ -166,8 +173,8 @@ export function createLogoutRedirectHandler(store: SessionStore, basePath = ''):
 export function createSetupHandler(deps: LoginDeps): WebRoute['handler'] {
   return async (req: IncomingMessage, res: ServerResponse) => {
     // 外部模式下账号由外部系统管理，首次初始化入口必须关闭，否则任何人都能
-    // 借空用户库创建一个本地管理员。
-    if (deps.external !== undefined) {
+    // 借空用户库创建一个本地管理员。按请求 Host 判定，本机访问也算外部模式。
+    if (pickExternalForRequest(deps.external, deps.externalLocalhost, req.headers) !== undefined) {
       sendJson(res, 403, { error: 'setup disabled in external auth mode' })
       return
     }

@@ -4,8 +4,10 @@ import {
   fetchExternalIdentity,
   fetchExternalSession,
   isAdminFromPayload,
+  isLoopbackHostHeader,
   normalizeExternalUsername,
   originFromRequest,
+  pickExternalForRequest,
   readField,
   resolveAuthUrl,
   type ExternalAuthConfig,
@@ -77,6 +79,37 @@ describe('relative auth URL resolution', () => {
 
   it('rejects a relative path without an origin', () => {
     expect(() => resolveAuthUrl('/webapi/api/v1/dsh/auth/status')).toThrow('外部登录接口地址无效')
+  })
+})
+
+describe('loopback host detection and per-request endpoint selection', () => {
+  it('recognizes localhost / 127.x / ::1 with ports and brackets', () => {
+    for (const host of ['localhost', 'localhost:3080', 'LOCALHOST:5173', '127.0.0.1', '127.0.0.1:3080', '127.1.2.3:80', '[::1]', '[::1]:3080', '::1']) {
+      expect(isLoopbackHostHeader(host), host).toBe(true)
+    }
+  })
+
+  it('treats real hostnames, LAN IPs and empty values as non-loopback', () => {
+    for (const host of ['dsh.example.com', 'dsh.example.com:13080', '10.28.0.4:3080', '172.16.0.1', '', undefined, []]) {
+      expect(isLoopbackHostHeader(host as string | string[] | undefined)).toBe(false)
+    }
+  })
+
+  it('uses the localhost endpoint only for loopback requests', () => {
+    const local: ExternalAuthConfig = { ...config, url: 'http://localhost:5173/webapi/api/v1/dsh/auth/status' }
+    expect(pickExternalForRequest(config, local, { host: 'localhost:3080' })).toBe(local)
+    expect(pickExternalForRequest(config, local, { host: '127.0.0.1:3080' })).toBe(local)
+    expect(pickExternalForRequest(config, local, { host: 'dsh.example.com' })).toBe(config)
+  })
+
+  it('falls back to the primary endpoint when no localhost one is configured', () => {
+    expect(pickExternalForRequest(config, undefined, { host: 'localhost:3080' })).toBe(config)
+  })
+
+  it('returns undefined on a non-loopback request when only the localhost endpoint is set', () => {
+    const local: ExternalAuthConfig = { ...config, url: 'http://localhost:5173/webapi/api/v1/dsh/auth/status' }
+    expect(pickExternalForRequest(undefined, local, { host: 'dsh.example.com' })).toBeUndefined()
+    expect(pickExternalForRequest(undefined, local, { host: 'localhost:3080' })).toBe(local)
   })
 })
 

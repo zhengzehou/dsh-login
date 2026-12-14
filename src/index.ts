@@ -203,8 +203,11 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
   const gatewayConfig = { ...config, distIndex }
   // 方案 A：配置了接口地址即进入外部身份模式；为空时 behavior 与原来完全一致。
   // 这里只组装纯数据配置，不在此处发请求，避免影响插件启动时序。
-  const externalAuth: ExternalAuthConfig | undefined = config.authApiUrl === '' ? undefined : {
-    url: config.authApiUrl,
+  // 两份配置共用其余字段，只有 url 不同：`externalAuth` 用于域名/反代访问，
+  // `externalAuthLocalhost` 用于浏览器以 localhost / 127.x / ::1 打开时。
+  // 具体的“这次请求用哪份”由 external-auth 的 pickExternalForRequest 按 Host
+  // 逐请求判定（index 渲染、/api/auth/login 均如此）。
+  const externalBase = {
     method: config.authApiMethod,
     token: config.authApiToken,
     forwardHeaders: config.authApiForwardHeaders,
@@ -213,6 +216,14 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     adminField: config.authApiAdminField,
     adminRoles: config.authApiAdminRoles,
   }
+  const externalAuth: ExternalAuthConfig | undefined = config.authApiUrl === '' ? undefined : {
+    ...externalBase,
+    url: config.authApiUrl,
+  }
+  const externalAuthLocalhost: ExternalAuthConfig | undefined = config.authApiLocalhostUrl === '' ? undefined : {
+    ...externalBase,
+    url: config.authApiLocalhostUrl,
+  }
   const loginDeps = {
     users,
     store,
@@ -220,6 +231,7 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     hosts,
     autoTrust: config.autoTrustHosts,
     external: externalAuth,
+    externalLocalhost: externalAuthLocalhost,
     loginRedirectUrl: config.loginRedirectUrl,
   }
 
@@ -268,7 +280,7 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
       // 挂载前缀同源解析（配置 → X-Forwarded-Prefix），登录页表单才能把
       // 请求发回插件而不是站点根。
       const basePath = mountPrefix(req, config.webBasePath)
-      const html = (externalAuth === undefined && await users.isEmpty())
+      const html = (externalAuth === undefined && externalAuthLocalhost === undefined && await users.isEmpty())
         ? renderSetupPage(basePath)
         : renderLoginPage(basePath)
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -283,6 +295,7 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
   const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity, {
     provisioner,
     external: externalAuth,
+    externalLocalhost: externalAuthLocalhost,
     hosts,
     autoTrust: config.autoTrustHosts,
     users,
