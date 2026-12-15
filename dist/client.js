@@ -101,6 +101,7 @@ function (require) {
 .dshlu-switch input:focus-visible + .dshlu-switch-track { outline: 2px solid var(--dsw-alias-border-interactive); outline-offset: 1px; }
 .dshlu-switch input:disabled + .dshlu-switch-track { opacity: 0.5; }
 .dshlu-switch-status { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); }
+.dshlu-yaml { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-fill-tsp-secondary); color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 18px; white-space: pre; overflow-x: auto; }
 
 /* ---- main-panel page (用户管理 opened as a full panel from the sidebar) ----
    The settings section above stays a compact 720px stack (it lives in the
@@ -226,6 +227,20 @@ function (require) {
     'sidebar.on': '已显示',
     'sidebar.off': '已隐藏',
     'sidebar.toggleFailed': '切换失败',
+    'lan.title': '局域网访问',
+    'lan.intro': '开启后 DSH 会监听对外地址，手机或局域网内其他设备就能打开这套登录网关；插件同时在本机 127.0.0.1 做回环转发，本机访问继续可用。切换瞬间当前页面会断开，请用新地址重新打开。',
+    'lan.current': '当前监听 {url}',
+    'lan.both': '当前监听 {url}，本机回环 {loopback} 同时可用',
+    'lan.lanOnly': '当前监听 {url}（本机回环不可用，请用该地址）',
+    'lan.onlyLocal': '当前仅本机可访问（{url}）',
+    'lan.target': '开启后将监听 {url}',
+    'lan.fallback': '当前 DSH 拒绝 0.0.0.0（安全限制），将改绑本机局域网地址 {ip}，同时保留 127.0.0.1 访问',
+    'lan.noLan': '未检测到局域网 IPv4 地址，无法开放局域网访问',
+    'lan.noEditor': '当前 DSH 不支持在线改写配置，请手动把面板下方的配置写入 {path} 后重启',
+    'lan.on': '已开放',
+    'lan.off': '仅本机',
+    'lan.pending': '正在切换绑定地址，稍后用新地址访问',
+    'lan.toggleFailed': '切换失败',
   }
   var en = {
     'users.nav': 'Users',
@@ -301,6 +316,20 @@ function (require) {
     'sidebar.on': 'Visible',
     'sidebar.off': 'Hidden',
     'sidebar.toggleFailed': 'Failed to toggle',
+    'lan.title': 'LAN access',
+    'lan.intro': 'When enabled, DSH listens on an external address so phones and other LAN machines can reach this login gateway, while the plugin relays 127.0.0.1 to it so local access keeps working. The current page disconnects at the switch; reopen the new address.',
+    'lan.current': 'Listening on {url}',
+    'lan.both': 'Listening on {url}; loopback {loopback} stays available',
+    'lan.lanOnly': 'Listening on {url} (loopback unavailable — use this address)',
+    'lan.onlyLocal': 'Loopback only ({url})',
+    'lan.target': 'Will listen on {url}',
+    'lan.fallback': 'This DSH rejects 0.0.0.0 (security rule); binding the LAN address {ip} instead and keeping 127.0.0.1 reachable',
+    'lan.noLan': 'No LAN IPv4 address detected — cannot enable LAN access',
+    'lan.noEditor': 'This DSH cannot rewrite configuration live; paste the YAML below into {path} and restart',
+    'lan.on': 'Open',
+    'lan.off': 'Local only',
+    'lan.pending': 'Switching the bind address — reopen the new address shortly',
+    'lan.toggleFailed': 'Failed to toggle',
   }
 
   // ---- same-origin admin API helpers ----
@@ -388,7 +417,12 @@ function (require) {
     try { data = text.length > 0 ? JSON.parse(text) : null } catch (err) { /* not JSON */ }
     if (!res.ok) {
       var detail = data !== null && typeof data.error === 'string' && data.error.length > 0 ? data.error : ('HTTP ' + String(res.status))
-      throw new Error(detail)
+      // Attach the parsed body so callers can act on structured refusals
+      // (e.g. the LAN switch's 501 carrying the yaml to paste manually).
+      var failure = new Error(detail)
+      failure.data = data
+      failure.status = res.status
+      throw failure
     }
     return data
   }
@@ -605,6 +639,19 @@ function (require) {
     var rwuBusy = rwuBusyState[0]
     var setRwuBusy = rwuBusyState[1]
 
+    // 局域网访问：服务端读实时绑定地址 + 探测 webserver 是否接受 0.0.0.0；
+    // 开启/关闭会改写 profile 补丁里的 webserver.host 并热重载。
+    var lanState = useState({
+      status: 'loading', enabled: false, boundHost: '', port: null, wildcard: false,
+      host: null, lanHost: null, hotApply: true, patchPath: '', loopbackUrl: null,
+      yaml: '', error: '',
+    })
+    var lan = lanState[0]
+    var setLan = lanState[1]
+    var lanBusyState = useState(false)
+    var lanBusy = lanBusyState[0]
+    var setLanBusy = lanBusyState[1]
+
     var refresh = useCallback(async function () {
       try {
         var data = await api('/api/auth/admin/users', 'GET')
@@ -676,6 +723,82 @@ function (require) {
         setNotice({ kind: 'error', text: t('rwu.toggleFailed') + ': ' + (err instanceof Error ? err.message : String(err)) })
       }
       setRwuBusy(false)
+    }
+
+    var refreshLan = useCallback(async function () {
+      try {
+        var data = await api('/api/auth/admin/settings/lan-access', 'GET')
+        setLan({
+          status: 'ready',
+          enabled: data !== null && data.enabled === true,
+          boundHost: data !== null && typeof data.boundHost === 'string' ? data.boundHost : '',
+          port: data !== null && typeof data.port === 'number' ? data.port : null,
+          wildcard: data !== null && data.wildcard === true,
+          host: data !== null && typeof data.host === 'string' ? data.host : null,
+          lanHost: data !== null && typeof data.lanHost === 'string' ? data.lanHost : null,
+          hotApply: !(data !== null && data.hotApply === false),
+          patchPath: data !== null && typeof data.patchPath === 'string' ? data.patchPath : '',
+          loopbackUrl: data !== null && typeof data.loopbackUrl === 'string' ? data.loopbackUrl : null,
+          yaml: '',
+          error: '',
+        })
+      } catch (err) {
+        setLan({
+          status: 'error', enabled: false, boundHost: '', port: null, wildcard: false,
+          host: null, lanHost: null, hotApply: true, patchPath: '', loopbackUrl: null, yaml: '',
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }, [])
+    useEffect(function () { void refreshLan() }, [refreshLan])
+
+    var toggleLan = async function (enabled) {
+      setLanBusy(true)
+      try {
+        var data = await api('/api/auth/admin/settings/lan-access', 'POST', { enabled: enabled })
+        setLan({
+          status: 'ready',
+          enabled: enabled,
+          boundHost: data !== null && typeof data.host === 'string' ? data.host : lan.boundHost,
+          port: data !== null && typeof data.port === 'number' ? data.port : lan.port,
+          wildcard: data !== null && data.wildcard === true,
+          host: data !== null && typeof data.host === 'string' ? data.host : lan.host,
+          lanHost: data !== null && typeof data.lanHost === 'string' ? data.lanHost : lan.lanHost,
+          hotApply: true,
+          patchPath: lan.patchPath,
+          loopbackUrl: data !== null && typeof data.loopbackUrl === 'string' ? data.loopbackUrl : null,
+          yaml: '',
+          error: '',
+        })
+        var pendingText = t('lan.pending')
+        if (data !== null && typeof data.url === 'string' && data.url.length > 0) pendingText += ' · ' + data.url
+        if (
+          data !== null
+          && typeof data.loopbackUrl === 'string'
+          && data.loopbackUrl.length > 0
+          && data.loopbackUrl !== data.url
+        ) pendingText += ' · ' + data.loopbackUrl
+        setNotice({ kind: 'success', text: pendingText })
+        // 绑定地址切换会重启 webserver：同源（通配/回环）时回查真实状态；
+        // 改绑局域网 IP 后本页已连不上新地址，请求失败就保留乐观状态。
+        setTimeout(function () { void refreshLan() }, 1500)
+      } catch (err) {
+        var failure = err !== null && typeof err === 'object' ? err.data : null
+        if (failure !== null && typeof failure === 'object' && typeof failure.yaml === 'string') {
+          // 没有 configEditor 的旧 DSH：展示要手动粘贴的 yaml。
+          setLan({
+            status: 'ready', enabled: false, boundHost: lan.boundHost, port: lan.port,
+            wildcard: lan.wildcard, host: lan.host, lanHost: lan.lanHost, hotApply: false,
+            patchPath: typeof failure.patchPath === 'string' ? failure.patchPath : lan.patchPath,
+            loopbackUrl: lan.loopbackUrl, yaml: failure.yaml, error: '',
+          })
+          setNotice({ kind: 'error', text: t('lan.noEditor').replace('{path}', typeof failure.patchPath === 'string' ? failure.patchPath : lan.patchPath) })
+        } else {
+          setNotice({ kind: 'error', text: t('lan.toggleFailed') + ': ' + (err instanceof Error ? err.message : String(err)) })
+          void refreshLan()
+        }
+      }
+      setLanBusy(false)
     }
 
     var run = async function (action, successKey) {
@@ -882,6 +1005,49 @@ function (require) {
     }
     var wsCard = wrapSwitch(wsRow)
     var rwuCard = wrapSwitch(rwuRow)
+
+    // 局域网访问：开关状态即"当前绑定是否非回环"。开启时优先写 0.0.0.0；
+    // 当前 DSH 拒绝通配绑定（0.2.1-alpha.2 起的安全限制）则改绑局域网 IP。
+    var lanEnabled = lan.status === 'ready' ? lan.enabled : false
+    var lanPortSuffix = lan.port === null ? '' : ':' + String(lan.port)
+    var lanUrl = function (host) {
+      return 'http://' + (host !== null && host !== '' ? host : (lan.boundHost !== '' ? lan.boundHost : '127.0.0.1')) + lanPortSuffix
+    }
+    var lanDescription
+    if (lan.status === 'error') lanDescription = t('lan.toggleFailed') + ': ' + lan.error
+    else if (lan.status === 'loading') lanDescription = t('lan.intro')
+    else if (!lan.hotApply) lanDescription = t('lan.noEditor').replace('{path}', lan.patchPath)
+    else if (lan.enabled) {
+      var lanBoundUrl = lanUrl(lan.boundHost)
+      lanDescription = lan.loopbackUrl !== null && lan.loopbackUrl.length > 0
+        ? t('lan.both').replace('{url}', lanBoundUrl).replace('{loopback}', lan.loopbackUrl)
+        : t('lan.lanOnly').replace('{url}', lanBoundUrl)
+    }
+    else if (lan.wildcard) lanDescription = t('lan.target').replace('{url}', lanUrl('0.0.0.0'))
+    else if (lan.lanHost !== null) lanDescription = t('lan.fallback').replace('{ip}', lan.lanHost)
+    else lanDescription = t('lan.noLan')
+    var lanRow = h('div', { className: 'dshlu-switchrow' },
+      h('div', { className: 'dshlu-switchtext' },
+        h('div', { className: 'dshlu-switchlabel' }, t('lan.title')),
+        h('p', { className: 'dshlu-switchdesc' }, lanDescription)),
+      h('label', { className: 'dshlu-switch', title: lanEnabled ? t('lan.on') : t('lan.off') },
+        h('input', {
+          type: 'checkbox',
+          'data-switch': 'lan-access',
+          checked: lanEnabled,
+          disabled: lanBusy || lan.status === 'loading' || lan.status === 'error'
+            || (lan.status === 'ready' && !lan.enabled && !lan.hotApply)
+            || (lan.status === 'ready' && !lan.enabled && !lan.wildcard && lan.lanHost === null),
+          onChange: function (e) { void toggleLan(e.target.checked) },
+        }),
+        h('span', { className: 'dshlu-switch-track' }),
+        h('span', { className: 'dshlu-switch-knob' })))
+    var lanYaml = lan.yaml.length > 0 ? h('pre', { className: 'dshlu-yaml' }, lan.yaml) : null
+    var lanBody = lanYaml === null ? lanRow : h(React.Fragment, null, lanRow, lanYaml)
+    var lanCard = main
+      ? h('div', { className: 'dshlu-settingrow' }, lanBody)
+      : h('div', { className: 'dshlu-card' }, lanBody)
+
     var sidebarCard = SidebarCard({ t: t, me: me, onSidebarVisible: props.onSidebarVisible, as: main ? 'row' : '' })
     var noticeLine = notice.text.length > 0
       ? h('p', { className: 'dshlu-notice dshlu-notice--' + notice.kind }, notice.text)
@@ -927,6 +1093,7 @@ function (require) {
           h('h2', { className: 'dshlu-blockTitle' }, t('access.title'))),
         wsCard,
         rwuCard,
+        lanCard,
         sidebarCard)
       return h('div', { className: 'dshlu-page' },
         h('div', { className: 'dshlu-pagecol' },
@@ -953,6 +1120,7 @@ function (require) {
       createCard,
       wsCard,
       rwuCard,
+      lanCard,
       sidebarCard,
       hostsCard,
       AccountBar(t, me),

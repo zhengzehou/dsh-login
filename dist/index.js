@@ -21,6 +21,7 @@ var Config = z.object({
   apiBridgeAuth: z.boolean().default(true),
   uiRoleGate: z.boolean().default(true),
   authApiUrl: z.string().default(""),
+  authApiLocalhostUrl: z.string().default(""),
   authApiMethod: z.string().default("POST"),
   authApiToken: z.string().default(""),
   authApiForwardHeaders: z.array(String).default([]),
@@ -1474,6 +1475,26 @@ function resolveAuthUrl(raw, origin) {
   }
   throw new ExternalAuthError("\u5916\u90E8\u767B\u5F55\u63A5\u53E3\u5730\u5740\u65E0\u6548");
 }
+function isLoopbackHostHeader(host) {
+  const raw = Array.isArray(host) ? host[0] : host;
+  if (typeof raw !== "string" || raw.trim() === "") return false;
+  const bare = raw.trim().toLowerCase();
+  let hostname;
+  if (bare.startsWith("[")) {
+    const end = bare.indexOf("]");
+    hostname = end === -1 ? bare.slice(1) : bare.slice(1, end);
+  } else if ((bare.match(/:/g) ?? []).length > 1) {
+    hostname = bare;
+  } else {
+    hostname = bare.split(":")[0] ?? "";
+  }
+  if (hostname === "localhost" || hostname === "::1" || hostname === "0:0:0:0:0:0:0:1") return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
+}
+function pickExternalForRequest(primary, localhost, headers) {
+  if (localhost !== void 0 && isLoopbackHostHeader(headers.host)) return localhost;
+  return primary;
+}
 var ExternalAuthError = class extends Error {
   status;
   constructor(message, status) {
@@ -1683,11 +1704,12 @@ function createGatewayHandler(ctx, config, store, identity, deps = {}) {
     }
     let token = extractSessionToken(req.headers.cookie);
     let session = token === void 0 ? void 0 : store.verify(token);
-    if (session === void 0 && config.authApiCookieMode && deps.external !== void 0) {
+    const external = pickExternalForRequest(deps.external, deps.externalLocalhost, req.headers);
+    if (session === void 0 && config.authApiCookieMode && external !== void 0) {
       try {
         const identityFromApi = await fetchExternalSession(
           req.headers,
-          { ...deps.external, method: config.authApiCheckMethod },
+          { ...external, method: config.authApiCheckMethod },
           deps.fetchImpl,
           originFromRequest(req.headers, serverProtocol)
         );
@@ -1718,12 +1740,12 @@ function createGatewayHandler(ctx, config, store, identity, deps = {}) {
     const pagePeer = admitted ?? (token === void 0 ? void 0 : identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin }));
     let refreshedPeer = void 0;
     const refresh = async () => {
-      if (!config.authApiRealtimeCheck || !config.authApiCookieMode || deps.external === void 0) return;
+      if (!config.authApiRealtimeCheck || !config.authApiCookieMode || external === void 0) return;
       let fresh;
       try {
         const identityFromApi = await fetchExternalSession(
           req.headers,
-          { ...deps.external, method: config.authApiCheckMethod },
+          { ...external, method: config.authApiCheckMethod },
           deps.fetchImpl,
           originFromRequest(req.headers, serverProtocol)
         );
@@ -2937,12 +2959,13 @@ function createLoginHandler(deps) {
     }
     let username;
     let isAdmin;
-    if (deps.external !== void 0) {
+    const external = pickExternalForRequest(deps.external, deps.externalLocalhost, req.headers);
+    if (external !== void 0) {
       try {
         const identity = await fetchExternalIdentity(
           creds,
           req.headers,
-          deps.external,
+          external,
           deps.fetchImpl,
           originFromRequest(req.headers)
         );
@@ -2999,7 +3022,7 @@ function createLogoutRedirectHandler(store, basePath = "") {
 }
 function createSetupHandler(deps) {
   return async (req, res) => {
-    if (deps.external !== void 0) {
+    if (pickExternalForRequest(deps.external, deps.externalLocalhost, req.headers) !== void 0) {
       sendJson(res, 403, { error: "setup disabled in external auth mode" });
       return;
     }
@@ -3026,6 +3049,150 @@ function createSetupHandler(deps) {
     res.setHeader("Set-Cookie", buildCookieHeader(session.token, deps.sessionTtl));
     sendJson(res, 200, { ok: true });
   };
+}
+
+// src/lan-access.ts
+import { networkInterfaces } from "node:os";
+var WILDCARD_HOST = "0.0.0.0";
+var LOOPBACK_HOST = "127.0.0.1";
+var LanAccessUnsupportedError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "LanAccessUnsupportedError";
+  }
+};
+function isLoopbackBind(host) {
+  if (host === void 0 || host === "") return true;
+  const value = host.trim().toLowerCase();
+  if (value === "localhost" || value === "::1" || value === "[::1]") return true;
+  if (value.startsWith("127.")) return true;
+  if (value.startsWith("::ffff:127.")) return true;
+  return false;
+}
+var VIRTUAL_INTERFACE = /vEthernet|VMware|VirtualBox|Hyper-V|Loopback|docker|br-|veth|utun|Tailscale|ZeroTier|WSL/i;
+function lanScore(candidate) {
+  let score = VIRTUAL_INTERFACE.test(candidate.name) ? 100 : 0;
+  if (/^192\.168\./.test(candidate.address)) return score;
+  if (/^10\./.test(candidate.address)) return score + 1;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(candidate.address)) return score + 2;
+  return score + 3;
+}
+function rankLanAddress(candidates) {
+  const usable = candidates.filter((candidate) => candidate.address !== "" && !candidate.address.startsWith("169.254."));
+  if (usable.length === 0) return void 0;
+  const ranked = [...usable].sort((a, b) => lanScore(a) - lanScore(b));
+  return ranked[0]?.address;
+}
+function detectLanAddress() {
+  const candidates = [];
+  for (const [name2, interfaces] of Object.entries(networkInterfaces())) {
+    for (const iface of interfaces ?? []) {
+      if (iface.family !== "IPv4" || iface.internal) continue;
+      candidates.push({ name: name2, address: iface.address });
+    }
+  }
+  return rankLanAddress(candidates);
+}
+function supportsWildcardBind(webServer) {
+  const schema = webServer?.constructor?.Config;
+  if (typeof schema !== "function") return false;
+  try {
+    ;
+    schema({ host: WILDCARD_HOST, port: 1 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function isJsExpression(value) {
+  return value !== null && typeof value === "object" && typeof value.__jsExpr === "string";
+}
+function hostForUrl(host) {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
+function reachableLoopbackUrl(boundHost, port, relayActive) {
+  if (port === null) return null;
+  const host = boundHost.trim().toLowerCase();
+  if (isLoopbackBind(host)) return `http://${hostForUrl(boundHost)}:${String(port)}`;
+  if (host === "0.0.0.0") return `http://${LOOPBACK_HOST}:${String(port)}`;
+  if (host === "::" || host === "[::]") return `http://[::1]:${String(port)}`;
+  if (relayActive) return `http://${LOOPBACK_HOST}:${String(port)}`;
+  return null;
+}
+function readLanAccessState(deps) {
+  const webServer = deps.getWebServer();
+  const boundHost = typeof webServer?.host === "string" && webServer.host !== "" ? webServer.host : LOOPBACK_HOST;
+  const port = typeof webServer?.port === "number" ? webServer.port : null;
+  const wildcard = supportsWildcardBind(webServer);
+  const lanHost = (deps.detectLanHost ?? detectLanAddress)() ?? null;
+  const relayActive = deps.relay?.status().active === true;
+  return {
+    enabled: !isLoopbackBind(boundHost),
+    boundHost,
+    port,
+    wildcard,
+    host: wildcard ? WILDCARD_HOST : lanHost,
+    lanHost,
+    hotApply: deps.getEditor() !== void 0,
+    patchPath: deps.getPatchPath(),
+    loopbackRelay: relayActive,
+    loopbackUrl: reachableLoopbackUrl(boundHost, port, relayActive),
+    relayAvailable: deps.relay !== void 0
+  };
+}
+async function setLanAccess(deps, enabled) {
+  const editor = deps.getEditor();
+  if (editor === void 0) {
+    throw new LanAccessUnsupportedError("dsh-login: \u5F53\u524D DSH \u6CA1\u6709 configEditor \u670D\u52A1\uFF0C\u65E0\u6CD5\u5728\u7EBF\u6539\u5199\u7ED1\u5B9A\u5730\u5740");
+  }
+  const entry = editor.entries().find((row) => row.options.id === "webserver");
+  if (entry === void 0) throw new Error("dsh-login: \u7EC4\u5408\u4E2D\u627E\u4E0D\u5230 webserver \u914D\u7F6E\u884C\uFF0C\u65E0\u6CD5\u4FEE\u6539\u7ED1\u5B9A\u5730\u5740");
+  let target = LOOPBACK_HOST;
+  let mode = "loopback";
+  if (enabled) {
+    if (supportsWildcardBind(deps.getWebServer())) {
+      target = WILDCARD_HOST;
+      mode = "wildcard";
+    } else {
+      const lan = (deps.detectLanHost ?? detectLanAddress)();
+      if (lan === void 0) throw new Error("dsh-login: \u672A\u68C0\u6D4B\u5230\u5C40\u57DF\u7F51 IPv4 \u5730\u5740\uFF0C\u65E0\u6CD5\u5F00\u653E\u5C40\u57DF\u7F51\u8BBF\u95EE");
+      target = lan;
+      mode = "lan-ip";
+    }
+  }
+  let applied = target;
+  const relay = deps.relay;
+  if (!enabled && relay !== void 0) await relay.pause();
+  try {
+    await editor.edit(entry, (current, inherited) => {
+      const next = { ...current };
+      if (enabled) {
+        next.host = target;
+        return next;
+      }
+      const fallback = inherited.host;
+      next.host = typeof fallback === "string" || isJsExpression(fallback) ? fallback : LOOPBACK_HOST;
+      applied = typeof fallback === "string" ? fallback : LOOPBACK_HOST;
+      return next;
+    });
+  } finally {
+    if (!enabled && relay !== void 0) relay.resume();
+  }
+  if (enabled && relay !== void 0) await relay.sync();
+  return { host: applied, mode };
+}
+function lanAccessPatchYaml(host) {
+  return [
+    "# dsh-login: \u5F00\u653E\u5C40\u57DF\u7F51\u8BBF\u95EE\uFF08host \u6539\u4E3A\u5BF9\u5916\u5730\u5740\u540E\u91CD\u542F DSH \u751F\u6548\uFF09",
+    "- id: webserver",
+    "  config:",
+    `    host: '${host}'`,
+    "    port: !!js ctx.webStartup.port ?? 3080",
+    "    tls: !!js ctx.webStartup.tls",
+    "    compression: gzip",
+    "    compressionLevel: 1",
+    "    compressionThresholdBytes: 1024"
+  ].join("\n");
 }
 
 // src/admin-api.ts
@@ -3220,11 +3387,50 @@ function createAdminRoutes(deps) {
     sidebarSetting.set(body.enabled);
     return sendJson(res, 200, { ok: true, enabled: sidebarSetting.get() });
   } };
+  const lanAccess = deps.lanAccess;
+  const lanAccessRoute = lanAccess === void 0 ? void 0 : { kind: "exact", path: "/api/auth/admin/settings/lan-access", handler: async (req, res) => {
+    if (requireAdmin(deps, req, res) === void 0) return;
+    if (req.method === "GET") return sendJson(res, 200, lanAccess.state());
+    if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
+    const body = await readJsonObject(req);
+    if (body === null || typeof body.enabled !== "boolean") return sendJson(res, 400, { error: "bad request" });
+    const state = lanAccess.state();
+    if (!state.hotApply) {
+      return sendJson(res, 501, {
+        error: "config editor unavailable",
+        patchPath: state.patchPath,
+        yaml: lanAccessPatchYaml(state.host ?? state.boundHost),
+        message: "\u5F53\u524D DSH \u6CA1\u6709 configEditor \u670D\u52A1\uFF0C\u8BF7\u628A yaml \u5199\u5165 profile \u8865\u4E01\u540E\u91CD\u542F DSH\u3002"
+      });
+    }
+    if (body.enabled && state.host === null) {
+      return sendJson(res, 409, { error: "no lan address", message: "\u672A\u68C0\u6D4B\u5230\u5C40\u57DF\u7F51 IPv4 \u5730\u5740\uFF0C\u65E0\u6CD5\u5F00\u653E\u5C40\u57DF\u7F51\u8BBF\u95EE\u3002" });
+    }
+    const target = body.enabled ? state.host ?? LOOPBACK_HOST : LOOPBACK_HOST;
+    const loopbackUrl = state.port === null ? null : !body.enabled || state.wildcard || state.relayAvailable ? `http://${LOOPBACK_HOST}:${String(state.port)}` : null;
+    sendJson(res, 202, {
+      ok: true,
+      pending: true,
+      enabled: body.enabled,
+      host: target,
+      port: state.port,
+      url: state.port === null ? "" : `http://${target}:${String(state.port)}`,
+      loopbackUrl,
+      wildcard: state.wildcard,
+      lanHost: state.lanHost
+    });
+    await new Promise((resolve4) => setTimeout(resolve4, 250));
+    try {
+      await lanAccess.set(body.enabled);
+    } catch {
+    }
+  } };
   const routes = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable];
   if (hostsRoute !== void 0) routes.push(hostsRoute);
   if (settingRoute !== void 0) routes.push(settingRoute);
   if (remoteSettingRoute !== void 0) routes.push(remoteSettingRoute);
   if (sidebarRoute !== void 0) routes.push(sidebarRoute);
+  if (lanAccessRoute !== void 0) routes.push(lanAccessRoute);
   return routes;
 }
 
@@ -3887,11 +4093,11 @@ function renderSetupPage(basePath = "") {
 }
 
 // src/web-runtime.ts
-import { networkInterfaces } from "node:os";
+import { networkInterfaces as networkInterfaces2 } from "node:os";
 import { createRequire } from "node:module";
 var ALL_INTERFACES_HOST = "0.0.0.0";
 function resolveLanTrust(bindHost, extra) {
-  const lanAddresses = bindHost === ALL_INTERFACES_HOST ? Object.values(networkInterfaces()).flat().filter((iface) => iface !== void 0 && iface.family === "IPv4" && !iface.internal).map((iface) => iface.address) : [];
+  const lanAddresses = bindHost === ALL_INTERFACES_HOST ? Object.values(networkInterfaces2()).flat().filter((iface) => iface !== void 0 && iface.family === "IPv4" && !iface.internal).map((iface) => iface.address) : [];
   return { lanAddresses, trustedHosts: [...lanAddresses, ...extra] };
 }
 function resolveDistIndex() {
@@ -3903,9 +4109,9 @@ function resolveDistIndex() {
   }
 }
 var DSH_WEB_URL = "DSH_WEB_URL";
-var LOOPBACK_HOST = "127.0.0.1";
+var LOOPBACK_HOST2 = "127.0.0.1";
 function urlHost(bindHost) {
-  return bindHost === ALL_INTERFACES_HOST ? LOOPBACK_HOST : bindHost;
+  return bindHost === ALL_INTERFACES_HOST ? LOOPBACK_HOST2 : bindHost;
 }
 function printWebUrl(ctx, runtime) {
   const print = () => {
@@ -3958,6 +4164,7 @@ function provideWebRuntime(ctx, trustedHosts) {
 // src/env-config.ts
 var ENV_KEYS = {
   authApiUrl: "DSH_LOGIN_AUTH_API_URL",
+  authApiLocalhostUrl: "DSH_LOGIN_AUTH_API_LOCALHOST_URL",
   authApiMethod: "DSH_LOGIN_AUTH_API_METHOD",
   authApiToken: "DSH_LOGIN_AUTH_API_TOKEN",
   authApiForwardHeaders: "DSH_LOGIN_AUTH_API_FORWARD_HEADERS",
@@ -3999,6 +4206,7 @@ function applyEnvOverrides(config, env = process.env) {
   return {
     ...config,
     authApiUrl: text(env, ENV_KEYS.authApiUrl, true) ?? config.authApiUrl,
+    authApiLocalhostUrl: text(env, ENV_KEYS.authApiLocalhostUrl, true) ?? config.authApiLocalhostUrl,
     authApiMethod: text(env, ENV_KEYS.authApiMethod, true) ?? config.authApiMethod,
     authApiToken: text(env, ENV_KEYS.authApiToken) ?? config.authApiToken,
     authApiForwardHeaders: list(env, ENV_KEYS.authApiForwardHeaders, config.authApiForwardHeaders),
@@ -4266,6 +4474,202 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+// src/loopback-relay.ts
+import { createServer, connect, isIP } from "node:net";
+var LOOPBACK_RELAY_HOST = "127.0.0.1";
+var LISTEN_RETRY_ATTEMPTS = 12;
+function isRelayableBind(host) {
+  if (host === void 0) return false;
+  let value = host.trim().toLowerCase();
+  if (value === "" || value === "localhost") return false;
+  if (value.startsWith("[") && value.endsWith("]")) value = value.slice(1, -1);
+  const zoneAt = value.indexOf("%");
+  const bare = zoneAt === -1 ? value : value.slice(0, zoneAt);
+  if (bare === "0.0.0.0" || bare === "::") return false;
+  if (bare === "::1") return false;
+  if (bare.startsWith("127.") || bare.startsWith("::ffff:127.")) return false;
+  return isIP(bare) !== 0;
+}
+var LoopbackRelay = class {
+  constructor(deps) {
+    this.deps = deps;
+    this.listenHost = deps.listenHost ?? LOOPBACK_RELAY_HOST;
+    this.needsRelay = deps.needsRelay ?? isRelayableBind;
+    this.retryDelayMs = deps.retryDelayMs ?? 150;
+  }
+  deps;
+  listenHost;
+  needsRelay;
+  retryDelayMs;
+  server;
+  listenPort;
+  sockets = /* @__PURE__ */ new Set();
+  target;
+  error = null;
+  lastWarnKey = "";
+  retryTimer;
+  retryLeft = LISTEN_RETRY_ATTEMPTS;
+  paused = false;
+  disposed = false;
+  /** Serialized reconcile queue; `queued` marks one not-yet-started run. */
+  queue = Promise.resolve();
+  queued = false;
+  status() {
+    return {
+      active: this.server !== void 0,
+      listenHost: this.listenHost,
+      listenPort: this.listenPort ?? null,
+      targetHost: this.target?.host ?? null,
+      targetPort: this.target?.port ?? null,
+      error: this.error
+    };
+  }
+  sync() {
+    if (this.disposed || this.paused) return this.queue;
+    if (!this.queued) {
+      this.queued = true;
+      this.queue = this.queue.then(async () => {
+        this.queued = false;
+        try {
+          await this.reconcile();
+        } catch (error) {
+          this.report("reconcile", error);
+        }
+      });
+    }
+    return this.queue;
+  }
+  async pause() {
+    this.paused = true;
+    this.clearRetry();
+    this.queue = this.queue.then(async () => {
+      this.queued = false;
+      await this.closeListener();
+    });
+    await this.queue;
+  }
+  resume() {
+    this.paused = false;
+    this.retryLeft = LISTEN_RETRY_ATTEMPTS;
+    if (!this.disposed) void this.sync();
+  }
+  async shutdown() {
+    this.disposed = true;
+    this.clearRetry();
+    this.queue = this.queue.then(async () => {
+      this.queued = false;
+      await this.closeListener();
+    });
+    await this.queue;
+  }
+  async reconcile() {
+    if (this.disposed || this.paused) {
+      await this.closeListener();
+      return;
+    }
+    const raw = this.deps.readTarget();
+    const target = raw !== void 0 && this.needsRelay(raw.host) && Number.isInteger(raw.port) && raw.port > 0 ? { host: raw.host, port: raw.port } : void 0;
+    this.target = target;
+    if (target === void 0) {
+      this.clearRetry();
+      await this.closeListener();
+      return;
+    }
+    if (this.server !== void 0 && this.listenPort === target.port) return;
+    if (this.server !== void 0) await this.closeListener();
+    await this.openListener(target.port);
+  }
+  openListener(port) {
+    return new Promise((resolve4) => {
+      const server = createServer({ allowHalfOpen: true }, (client) => this.bridge(client));
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        resolve4();
+      };
+      const onStartupError = (error) => {
+        const code = error.code;
+        if (code === "EADDRINUSE" && !this.disposed && !this.paused && this.retryLeft > 0) {
+          this.retryLeft -= 1;
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = void 0;
+            void this.sync();
+          }, this.retryDelayMs);
+        } else {
+          this.report(`listen ${this.listenHost}:${String(port)}`, error);
+        }
+        settle();
+      };
+      server.once("error", onStartupError);
+      server.listen({ host: this.listenHost, port }, () => {
+        server.off("error", onStartupError);
+        if (this.disposed || this.paused) {
+          server.close(() => settle());
+          return;
+        }
+        this.server = server;
+        this.listenPort = port;
+        this.error = null;
+        this.lastWarnKey = "";
+        this.retryLeft = LISTEN_RETRY_ATTEMPTS;
+        server.on("error", (error) => this.report(`listen ${this.listenHost}:${String(port)}`, error));
+        settle();
+      });
+    });
+  }
+  /** Pipe one accepted browser connection to the live webserver bind. */
+  bridge(client) {
+    const target = this.target;
+    this.sockets.add(client);
+    client.once("close", () => this.sockets.delete(client));
+    client.on("error", () => {
+    });
+    if (target === void 0 || this.disposed) {
+      client.destroy();
+      return;
+    }
+    const upstream = connect({ host: target.host, port: target.port, allowHalfOpen: true });
+    this.sockets.add(upstream);
+    upstream.once("close", () => this.sockets.delete(upstream));
+    upstream.on("error", (error) => {
+      this.report(`connect ${target.host}:${String(target.port)}`, error);
+      client.destroy();
+      upstream.destroy();
+    });
+    client.on("close", () => {
+      if (!upstream.destroyed) upstream.destroy();
+    });
+    upstream.on("close", () => {
+      if (!client.destroyed) client.destroy();
+    });
+    client.pipe(upstream);
+    upstream.pipe(client);
+  }
+  async closeListener() {
+    const server = this.server;
+    this.server = void 0;
+    this.listenPort = void 0;
+    for (const socket of this.sockets) socket.destroy();
+    this.sockets.clear();
+    if (server === void 0) return;
+    await new Promise((resolve4) => {
+      server.close(() => resolve4());
+    });
+  }
+  clearRetry() {
+    if (this.retryTimer === void 0) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = void 0;
+  }
+  report(key, error) {
+    this.error = error instanceof Error ? error.message : String(error);
+    if (key === this.lastWarnKey) return;
+    this.lastWarnKey = key;
+    this.deps.warn(`dsh-login: \u56DE\u73AF\u8F6C\u53D1\uFF08${key}\uFF09\u5F02\u5E38`, error);
+  }
+};
+
 // src/glue.ts
 var DSH_LOGIN_OWNERSHIP_SERVICE = "dshLoginOwnership";
 function createDshLoginIsolation(deps) {
@@ -4364,8 +4768,7 @@ async function apply(ctx, rawConfig) {
   });
   const distIndex = config.distIndex === "" ? resolveDistIndex() : config.distIndex;
   const gatewayConfig = { ...config, distIndex };
-  const externalAuth = config.authApiUrl === "" ? void 0 : {
-    url: config.authApiUrl,
+  const externalBase = {
     method: config.authApiMethod,
     token: config.authApiToken,
     forwardHeaders: config.authApiForwardHeaders,
@@ -4374,6 +4777,14 @@ async function apply(ctx, rawConfig) {
     adminField: config.authApiAdminField,
     adminRoles: config.authApiAdminRoles
   };
+  const externalAuth = config.authApiUrl === "" ? void 0 : {
+    ...externalBase,
+    url: config.authApiUrl
+  };
+  const externalAuthLocalhost = config.authApiLocalhostUrl === "" ? void 0 : {
+    ...externalBase,
+    url: config.authApiLocalhostUrl
+  };
   const loginDeps = {
     users,
     store,
@@ -4381,6 +4792,7 @@ async function apply(ctx, rawConfig) {
     hosts,
     autoTrust: config.autoTrustHosts,
     external: externalAuth,
+    externalLocalhost: externalAuthLocalhost,
     loginRedirectUrl: config.loginRedirectUrl
   };
   const runtime = config.takeOverWebRuntime ? provideWebRuntime(ctx, config.trustedHosts) : void 0;
@@ -4407,7 +4819,7 @@ async function apply(ctx, rawConfig) {
     auth: "anonymous",
     handler: async (req, res) => {
       const basePath = mountPrefix(req, config.webBasePath);
-      const html = externalAuth === void 0 && await users.isEmpty() ? renderSetupPage(basePath) : renderLoginPage(basePath);
+      const html = externalAuth === void 0 && externalAuthLocalhost === void 0 && await users.isEmpty() ? renderSetupPage(basePath) : renderLoginPage(basePath);
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(html);
     }
@@ -4416,10 +4828,62 @@ async function apply(ctx, rawConfig) {
   const gatewayHandler = createGatewayHandler(ctx, gatewayConfig, store, identity, {
     provisioner,
     external: externalAuth,
+    externalLocalhost: externalAuthLocalhost,
     hosts,
     autoTrust: config.autoTrustHosts,
     users
   });
+  const getOptional = (key) => ctx.get(key);
+  const warnLog = (message, error) => {
+    const logger = ctx.logger;
+    if (typeof logger?.warn === "function") logger.warn(message, error);
+    else console.warn(message, error);
+  };
+  const relay = new LoopbackRelay({
+    readTarget: () => {
+      const webServer = getOptional("webServer");
+      if (webServer === void 0 || typeof webServer.port !== "number" || webServer.port <= 0) return void 0;
+      const host = typeof webServer.host === "string" && webServer.host !== "" ? webServer.host : LOOPBACK_HOST;
+      return { host, port: webServer.port };
+    },
+    warn: warnLog
+  });
+  const lanAccessDeps = {
+    getWebServer: () => ctx.get("webServer"),
+    getEditor: () => getOptional("configEditor"),
+    getPatchPath: () => {
+      const editor = getOptional("configEditor");
+      if (typeof editor?.documentPath === "string" && editor.documentPath !== "") return editor.documentPath;
+      const profile = getOptional("profileContext");
+      return profile?.patchPath ?? "";
+    },
+    warn: warnLog,
+    relay
+  };
+  const lanAccess = {
+    state: () => {
+      void relay.sync();
+      return readLanAccessState(lanAccessDeps);
+    },
+    set: async (enabled) => {
+      try {
+        return await setLanAccess(lanAccessDeps, enabled);
+      } catch (error) {
+        lanAccessDeps.warn("dsh-login: \u5C40\u57DF\u7F51\u8BBF\u95EE\u5207\u6362\u5931\u8D25", error);
+        throw error;
+      }
+    }
+  };
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      void relay.sync();
+    }, 3e3);
+    void relay.sync();
+    return async () => {
+      clearInterval(timer);
+      await relay.shutdown();
+    };
+  }, "dsh-login: loopback relay");
   ctx.effect(() => ctx.webServer.register(loginPageRoute), "dsh-login: /login");
   ctx.effect(() => ctx.webServer.register({
     kind: "exact",
@@ -4445,7 +4909,7 @@ async function apply(ctx, rawConfig) {
     auth: "anonymous",
     handler: createLogoutRedirectHandler(store, config.webBasePath)
   }), "dsh-login: /logout");
-  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50) })) {
+  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50), lanAccess })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: "anonymous" }), `dsh-login: ${route.path}`);
   }
   const bootCompat = applyWithRetry(remoteWebUiCompat, remoteWebUiSetting.get(), config.remoteWebUiPublicBaseUrl);
@@ -4488,7 +4952,7 @@ async function apply(ctx, rawConfig) {
     );
   }
   if (config.apiBridgeAuth) {
-    const warnLog = (message) => {
+    const warnLog2 = (message) => {
       const logger = ctx.logger;
       if (typeof logger?.warn === "function") logger.warn(message);
       else console.warn(message);
@@ -4500,8 +4964,8 @@ async function apply(ctx, rawConfig) {
     };
     ctx.inject(["connection", "typertGateway"], (fork) => {
       fork.effect(() => {
-        const uninstallAdmit = installAdmitShadow(fork.connection, guardDeps, warnLog);
-        const uninstallDispatch = installDispatchShadows(tryGetService(fork, "typertGateway"), guardDeps, warnLog);
+        const uninstallAdmit = installAdmitShadow(fork.connection, guardDeps, warnLog2);
+        const uninstallDispatch = installDispatchShadows(tryGetService(fork, "typertGateway"), guardDeps, warnLog2);
         return () => {
           uninstallAdmit();
           uninstallDispatch();

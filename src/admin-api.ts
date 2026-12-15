@@ -20,6 +20,7 @@ import type { DefaultWorkspaceSetting } from './workspace-setting.ts'
 import type { BooleanSetting } from './boolean-setting.ts'
 import type { CompatApplyResult } from './remote-web-ui-compat.ts'
 import { deriveCapabilities } from './capabilities.ts'
+import { lanAccessPatchYaml, LOOPBACK_HOST, type LanAccessResult, type LanAccessState } from './lan-access.ts'
 
 /** Shared dependencies for the admin routes. */
 export interface AdminDeps {
@@ -35,6 +36,11 @@ export interface AdminDeps {
   sidebarSetting?: BooleanSetting
   /** Runtime applier of the compat flag to remote-web-ui (returns the outcome). */
   onRemoteWebUiApply?: (enabled: boolean) => Promise<CompatApplyResult>
+  /** Live 局域网访问 switch: rewrites the webserver bind address in the profile patch. Optional for back-compat. */
+  lanAccess?: {
+    state(): LanAccessState
+    set(enabled: boolean): Promise<LanAccessResult>
+  }
 }
 
 /** Resolve the live session from the request cookie, if any. */
@@ -272,10 +278,62 @@ export function createAdminRoutes(deps: AdminDeps): WebRoute[] {
     return sendJson(res, 200, { ok: true, enabled: sidebarSetting.get() })
   } }
 
+  // 局域网访问开关：把 webserver 的绑定地址从回环改成对外地址。持久化走原生
+  // configEditor（写 profile 补丁的 `webserver` 行 + 热重载），因此先回包再切
+  // 换——重绑会关闭当前连接。没有 configEditor 的旧 DSH 返回 501 + 可粘贴的
+  // yaml，面板据此提示手动处理。
+  const lanAccess = deps.lanAccess
+  const lanAccessRoute: WebRoute | undefined = lanAccess === undefined ? undefined : { kind: 'exact', path: '/api/auth/admin/settings/lan-access', handler: async (req, res) => {
+    if (requireAdmin(deps, req, res) === undefined) return
+    if (req.method === 'GET') return sendJson(res, 200, lanAccess.state())
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' })
+    const body = await readJsonObject(req)
+    if (body === null || typeof body.enabled !== 'boolean') return sendJson(res, 400, { error: 'bad request' })
+    const state = lanAccess.state()
+    if (!state.hotApply) {
+      return sendJson(res, 501, {
+        error: 'config editor unavailable',
+        patchPath: state.patchPath,
+        yaml: lanAccessPatchYaml(state.host ?? state.boundHost),
+        message: '当前 DSH 没有 configEditor 服务，请把 yaml 写入 profile 补丁后重启 DSH。',
+      })
+    }
+    if (body.enabled && state.host === null) {
+      return sendJson(res, 409, { error: 'no lan address', message: '未检测到局域网 IPv4 地址，无法开放局域网访问。' })
+    }
+    const target = body.enabled ? state.host ?? LOOPBACK_HOST : LOOPBACK_HOST
+    // 开启时若绑定 LAN IP 且宿主有回环转发，127.0.0.1 仍可用；通配/回环本身即含回环。
+    const loopbackUrl = state.port === null
+      ? null
+      : !body.enabled || state.wildcard || state.relayAvailable
+        ? `http://${LOOPBACK_HOST}:${String(state.port)}`
+        : null
+    sendJson(res, 202, {
+      ok: true,
+      pending: true,
+      enabled: body.enabled,
+      host: target,
+      port: state.port,
+      url: state.port === null ? '' : `http://${target}:${String(state.port)}`,
+      loopbackUrl,
+      wildcard: state.wildcard,
+      lanHost: state.lanHost,
+    })
+    // 让响应先落到 socket：webserver 重绑会 closeAllConnections()，包括这条。
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    try {
+      await lanAccess.set(body.enabled)
+    } catch {
+      // 控制器已记日志；configEditor 失败时会回滚文件并恢复旧绑定，
+      // 面板下一次 GET 看到的仍是真实状态。
+    }
+  } }
+
   const routes: WebRoute[] = [me, capabilitiesRoute, usersRoute, userPassword, userRemove, userDisable]
   if (hostsRoute !== undefined) routes.push(hostsRoute)
   if (settingRoute !== undefined) routes.push(settingRoute)
   if (remoteSettingRoute !== undefined) routes.push(remoteSettingRoute)
   if (sidebarRoute !== undefined) routes.push(sidebarRoute)
+  if (lanAccessRoute !== undefined) routes.push(lanAccessRoute)
   return routes
 }

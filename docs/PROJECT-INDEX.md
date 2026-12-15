@@ -28,6 +28,8 @@
 | `login-api.ts` | setup/login/logout handler：首次未设密码时 `/login` 显示 setup 表单；`/api/auth/setup` 经 dsh-credentials 存储密码并在控制台 announce 值与存储路径（`.credentials.yaml`，`DSH_HOME` 或 `~/.dsh`）；请求体上限 8192 字节 |
 | `login-page.ts` | 登录页 / 首次设密页的 HTML 渲染 |
 | `web-runtime.ts` | 接管 `webRuntime` 服务：`resolveLanTrust`（绑 `0.0.0.0` 时收集 LAN IPv4 + 显式 trustedHosts）、`resolveDistIndex`（经 `@deepseek-ai/dsh-web-frontend` exports 解析，未构建时抛错带提示）、打印 `DSH_WEB_URL` 就绪行 |
+| `lan-access.ts` | 局域网访问开关：探测 webserver schema 是否接受 `0.0.0.0`、挑选本机局域网 IPv4、经原生 `configEditor` 改写当前 profile `cordis.patch.yml` 的 `webserver.host`（保留 `!!js` 端口/TLS 表达式）并热重载；驱动回环转发的暂停/恢复/启动；无 `configEditor` 时给出手动粘贴的 YAML |
+| `loopback-relay.ts` | 回环 TCP 转发：webserver 绑局域网 IP 时在 `127.0.0.1:<同端口>` 监听并原样转发到 LAN 地址（HTTP/WebSocket/TLS 透传，Host 仍是回环故信任围栏放行），让两个地址同时可用；切回回环前先暂停释放端口避免 EADDRINUSE；EADDRINUSE 自动重试；插件卸载即关闭 |
 
 ## 关键设计点
 

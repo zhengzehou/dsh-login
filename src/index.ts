@@ -43,6 +43,15 @@ import { deriveCapabilities } from './capabilities.ts'
 import { applyEnvOverrides } from './env-config.ts'
 import { LoginDatabaseState } from './database-state.ts'
 import { loadSharedWorkspaceRoot } from './shared-workspace.ts'
+import {
+  LOOPBACK_HOST,
+  readLanAccessState,
+  setLanAccess,
+  type ConfigEditorLike,
+  type LanAccessDeps,
+  type WebServerLike,
+} from './lan-access.ts'
+import { LoopbackRelay } from './loopback-relay.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'dsh-login'
@@ -301,6 +310,65 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     users,
   })
 
+  // 局域网访问开关：每次请求懒解析 webServer / configEditor（旧 DSH 可能没有
+  // configEditor），写入走 profile 补丁 + Loader 热重载，因此无需整机重启；
+  // 没有 configEditor 时管理路由返回 501 与可粘贴的 yaml。
+  const getOptional = (key: string): unknown => (ctx as unknown as { get(name: string): unknown }).get(key)
+  const warnLog = (message: string, error?: unknown): void => {
+    const logger = (ctx as unknown as { logger?: { warn?: (...args: unknown[]) => void } }).logger
+    if (typeof logger?.warn === 'function') logger.warn(message, error)
+    else console.warn(message, error)
+  }
+  // DSH 只允许绑定一个具体地址；改绑局域网 IP 后 127.0.0.1 就没人监听。
+  // 回环转发在 127.0.0.1:<同端口> 接受本机连接并原样转发到 LAN 地址，两个
+  // 地址因此同时可用（连 Host 头都是回环，/api 信任围栏直接放行）。
+  const relay = new LoopbackRelay({
+    readTarget: () => {
+      const webServer = getOptional('webServer') as WebServerLike | undefined
+      if (webServer === undefined || typeof webServer.port !== 'number' || webServer.port <= 0) return undefined
+      const host = typeof webServer.host === 'string' && webServer.host !== '' ? webServer.host : LOOPBACK_HOST
+      return { host, port: webServer.port }
+    },
+    warn: warnLog,
+  })
+  const lanAccessDeps: LanAccessDeps = {
+    getWebServer: () => ctx.get('webServer') as unknown as WebServerLike,
+    getEditor: () => getOptional('configEditor') as ConfigEditorLike | undefined,
+    getPatchPath: () => {
+      const editor = getOptional('configEditor') as ConfigEditorLike | undefined
+      if (typeof editor?.documentPath === 'string' && editor.documentPath !== '') return editor.documentPath
+      const profile = getOptional('profileContext') as { patchPath?: string } | undefined
+      return profile?.patchPath ?? ''
+    },
+    warn: warnLog,
+    relay,
+  }
+  const lanAccess = {
+    state: () => {
+      // 顺手对齐一次：面板刷新期间若绑定在别处被热重载改了，转发也能跟上。
+      void relay.sync()
+      return readLanAccessState(lanAccessDeps)
+    },
+    set: async (enabled: boolean) => {
+      try {
+        return await setLanAccess(lanAccessDeps, enabled)
+      } catch (error) {
+        lanAccessDeps.warn('dsh-login: 局域网访问切换失败', error)
+        throw error
+      }
+    },
+  }
+  // 回环转发生命周期：启动即对齐（补丁里已持久化 LAN 绑定则立即恢复 127.0.0.1），
+  // 之后定期对齐以跟上外部改配置/热重载；插件卸载时一并关闭释放端口。
+  ctx.effect(() => {
+    const timer = setInterval(() => { void relay.sync() }, 3000)
+    void relay.sync()
+    return async () => {
+      clearInterval(timer)
+      await relay.shutdown()
+    }
+  }, 'dsh-login: loopback relay')
+
   ctx.effect(() => ctx.webServer.register(loginPageRoute), 'dsh-login: /login')
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
@@ -328,7 +396,7 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     auth: 'anonymous',
     handler: createLogoutRedirectHandler(store, config.webBasePath),
   }), 'dsh-login: /logout')
-  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50) })) {
+  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50), lanAccess })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: 'anonymous' }), `dsh-login: ${route.path}`)
   }
   // Boot-time application of the remote-web-ui compatibility toggle. Deferred

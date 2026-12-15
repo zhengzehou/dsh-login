@@ -315,6 +315,10 @@ function sidebarInputs(tree: unknown): El[] {
   return collect(tree, el => el.type === 'input' && el.props['data-switch'] === 'sidebar')
 }
 
+function toggleInputs(tree: unknown, name: string): El[] {
+  return collect(tree, el => el.type === 'input' && el.props['data-switch'] === name)
+}
+
 /** Elements carrying one exact class token (no substring matching). */
 function byClass(tree: unknown, className: string): El[] {
   return collect(tree, el => {
@@ -448,15 +452,18 @@ describe('main-panel layout (主界面展示)', () => {
     expect(byClass(mainTree, 'dshlu-block')).toHaveLength(4)
     expect(byClass(mainTree, 'dshlu-blockTitle')).toHaveLength(4)
     expect(byClass(mainTree, 'dshlu-blockHead')).toHaveLength(4)
-    // The three switches are setting ROWS inside the access block, not cards.
-    expect(byClass(mainTree, 'dshlu-settingrow')).toHaveLength(3)
+    // The four switches are setting ROWS inside the access block, not cards.
+    expect(byClass(mainTree, 'dshlu-settingrow')).toHaveLength(4)
     expect(byClass(mainTree, 'dshlu-card')).toHaveLength(0)
     expect(sidebarInputs(mainTree)).toHaveLength(1)
+    // The LAN access switch ships as the fourth row in the same block.
+    expect(toggleInputs(mainTree, 'lan-access')).toHaveLength(1)
+    expect(toggleInputs(settingsTree, 'lan-access')).toHaveLength(1)
     // Both placeholder loaders (account list + trusted hosts) sit inside the
     // page while the probe-driven requests have not settled in this stub.
     expect(byClass(mainTree, 'dshlu-loading')).toHaveLength(2)
-    // The settings column keeps its five self-contained cards.
-    expect(byClass(settingsTree, 'dshlu-card')).toHaveLength(5)
+    // The settings column keeps its six self-contained cards.
+    expect(byClass(settingsTree, 'dshlu-card')).toHaveLength(6)
     expect(byClass(settingsTree, 'dshlu-settingrow')).toHaveLength(0)
   })
 

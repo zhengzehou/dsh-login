@@ -16,6 +16,13 @@ import { createAdminRoutes } from '../src/admin-api.ts'
 import { TrustedHosts } from '../src/hosts.ts'
 import { DefaultWorkspaceSetting } from '../src/workspace-setting.ts'
 import { BooleanSetting } from '../src/boolean-setting.ts'
+import type { LanAccessResult, LanAccessState } from '../src/lan-access.ts'
+
+/** Stub of the LAN switch service the admin routes call. */
+interface LanAccessStub {
+  state(): LanAccessState
+  set(enabled: boolean): Promise<LanAccessResult>
+}
 
 let root: string | undefined
 let context: Context | undefined
@@ -31,7 +38,7 @@ afterEach(async () => {
  * Boot a real webserver plus login + all admin routes wired against ONE
  * UserStore/SessionStore pair (the shape src/index.ts composes).
  */
-async function boot(seed?: { rootPassword?: string; compat?: { onApply?: (enabled: boolean) => Promise<string> } }): Promise<{
+async function boot(seed?: { rootPassword?: string; compat?: { onApply?: (enabled: boolean) => Promise<string> }; lanAccess?: LanAccessStub }): Promise<{
   ctx: Context
   port: number
   users: UserStore
@@ -73,16 +80,16 @@ async function boot(seed?: { rootPassword?: string; compat?: { onApply?: (enable
   const sidebarSetting = new BooleanSetting(join(root, 'settings-sidebar.json'), true)
   if (seed?.rootPassword !== undefined) await users.create('root', seed.rootPassword, true)
   await users.create('bob', 'bobpw', false)
-  ctx_routes(context, users, store, hosts, setting, compatSetting, sidebarSetting, seed?.compat?.onApply)
+  ctx_routes(context, users, store, hosts, setting, compatSetting, sidebarSetting, seed?.compat?.onApply, seed?.lanAccess)
   return { ctx: context, port: context.webServer.port, users, store, hosts, setting, compatSetting, sidebarSetting }
 }
 
-function ctx_routes(ctx: Context, users: UserStore, store: SessionStore, hosts?: TrustedHosts, setting?: DefaultWorkspaceSetting, compatSetting?: BooleanSetting, sidebarSetting?: BooleanSetting, onRemoteWebUiApply?: (enabled: boolean) => Promise<string>): void {
+function ctx_routes(ctx: Context, users: UserStore, store: SessionStore, hosts?: TrustedHosts, setting?: DefaultWorkspaceSetting, compatSetting?: BooleanSetting, sidebarSetting?: BooleanSetting, onRemoteWebUiApply?: (enabled: boolean) => Promise<string>, lanAccess?: LanAccessStub): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/api/auth/login', auth: 'anonymous',
     handler: createLoginHandler({ users, store, sessionTtl: 3600 }),
   }), 'login')
-  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting: setting, remoteWebUiSetting: compatSetting, sidebarSetting, onRemoteWebUiApply })) {
+  for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting: setting, remoteWebUiSetting: compatSetting, sidebarSetting, onRemoteWebUiApply, lanAccess })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: 'anonymous' }), `admin: ${route.path}`)
   }
 }
@@ -520,5 +527,94 @@ describe('GET /admin (removed standalone page)', () => {
     // webserver itself answers 404 for admin and ordinary sessions alike.
     expect((await req(port, 'GET', '/admin', undefined, cookie)).status).toBe(404)
     expect((await req(port, 'GET', '/admin')).status).toBe(404)
+  })
+})
+
+describe('LAN access switch (/api/auth/admin/settings/lan-access)', () => {
+  const state = (overrides: Partial<LanAccessState> = {}): LanAccessState => ({
+    enabled: false,
+    boundHost: '127.0.0.1',
+    port: 3080,
+    wildcard: false,
+    host: '192.168.1.20',
+    lanHost: '192.168.1.20',
+    hotApply: true,
+    patchPath: '/profile/cordis.patch.yml',
+    loopbackRelay: false,
+    loopbackUrl: 'http://127.0.0.1:3080',
+    relayAvailable: true,
+    ...overrides,
+  })
+
+  it('returns 401 anonymously and 403 for an ordinary user', { timeout: 60_000 }, async () => {
+    const { port } = await boot({
+      rootPassword: 'rootpw',
+      lanAccess: { state: () => state(), set: async () => ({ host: '192.168.1.20', mode: 'lan-ip' }) },
+    })
+    const anon = await req(port, 'GET', '/api/auth/admin/settings/lan-access')
+    expect(anon.status).toBe(401)
+    const bob = await loginCookie(port, 'bob', 'bobpw')
+    const forbidden = await req(port, 'GET', '/api/auth/admin/settings/lan-access', undefined, bob)
+    expect(forbidden.status).toBe(403)
+  })
+
+  it('reports the live bind and target address to an admin', { timeout: 60_000 }, async () => {
+    const { port } = await boot({
+      rootPassword: 'rootpw',
+      lanAccess: { state: () => state(), set: async () => ({ host: '192.168.1.20', mode: 'lan-ip' }) },
+    })
+    const cookie = await loginCookie(port, 'root', 'rootpw')
+    const res = await req(port, 'GET', '/api/auth/admin/settings/lan-access', undefined, cookie)
+    expect(res.status).toBe(200)
+    expect(res.json).toMatchObject({ enabled: false, boundHost: '127.0.0.1', host: '192.168.1.20', port: 3080, hotApply: true })
+  })
+
+  it('answers 202 before flipping and applies the change just after', { timeout: 60_000 }, async () => {
+    const applied: boolean[] = []
+    const { port } = await boot({
+      rootPassword: 'rootpw',
+      lanAccess: {
+        state: () => state(),
+        set: async (enabled) => { applied.push(enabled); return { host: '192.168.1.20', mode: 'lan-ip' } },
+      },
+    })
+    const cookie = await loginCookie(port, 'root', 'rootpw')
+    const res = await req(port, 'POST', '/api/auth/admin/settings/lan-access', { enabled: true }, cookie)
+    expect(res.status).toBe(202)
+    expect((res.json as { url: string }).url).toBe('http://192.168.1.20:3080')
+    // 改绑 LAN IP 时插件保留 127.0.0.1 回环转发，响应同时给出两个地址。
+    expect((res.json as { loopbackUrl: string }).loopbackUrl).toBe('http://127.0.0.1:3080')
+    // The response is written before the rebind (which closes live sockets).
+    expect(applied).toEqual([])
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(applied).toEqual([true])
+  })
+
+  it('omits loopbackUrl when the host has no relay and the bind is LAN-only', { timeout: 60_000 }, async () => {
+    const { port } = await boot({
+      rootPassword: 'rootpw',
+      lanAccess: {
+        state: () => state({ relayAvailable: false, loopbackUrl: null }),
+        set: async () => ({ host: '192.168.1.20', mode: 'lan-ip' }),
+      },
+    })
+    const cookie = await loginCookie(port, 'root', 'rootpw')
+    const res = await req(port, 'POST', '/api/auth/admin/settings/lan-access', { enabled: true }, cookie)
+    expect(res.status).toBe(202)
+    expect((res.json as { loopbackUrl: string | null }).loopbackUrl).toBeNull()
+  })
+
+  it('returns 501 with paste-ready yaml when the harness has no config editor', { timeout: 60_000 }, async () => {
+    const { port } = await boot({
+      rootPassword: 'rootpw',
+      lanAccess: { state: () => state({ hotApply: false }), set: async () => ({ host: '127.0.0.1', mode: 'loopback' }) },
+    })
+    const cookie = await loginCookie(port, 'root', 'rootpw')
+    const res = await req(port, 'POST', '/api/auth/admin/settings/lan-access', { enabled: true }, cookie)
+    expect(res.status).toBe(501)
+    const body = res.json as { yaml: string; patchPath: string }
+    expect(body.yaml).toContain('- id: webserver')
+    expect(body.yaml).toContain('port: !!js ctx.webStartup.port ?? 3080')
+    expect(body.patchPath).toBe('/profile/cordis.patch.yml')
   })
 })
