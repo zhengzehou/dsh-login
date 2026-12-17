@@ -97,6 +97,58 @@ describe('dsh-login auth service', () => {
     store.revoke(admin.token)
     expect(auth.authenticate({ cookie: `dsh_session=${admin.token}` })).toBeUndefined()
   })
+
+  it('resolveIdentity 不依赖本地会话：用请求 Cookie 实时调外部认证接口判管理员', async () => {
+    const store = new SessionStore(3600)
+    const external = {
+      url: 'http://sso.example.com/auth/status',
+      method: 'POST',
+      token: '',
+      forwardHeaders: [],
+      timeoutMs: 1000,
+      userField: 'username',
+      adminField: 'isAdmin',
+      adminRoles: ['admin'],
+    }
+    let seenCookie = ''
+    const fetchImpl = async (_url: string, init: RequestInit) => {
+      seenCookie = String((init.headers as Record<string, string>).cookie ?? '')
+      return new Response(JSON.stringify({ username: 'boss', isAdmin: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    const auth = createDshLoginAuthService(store, {
+      external: () => external,
+      checkMethod: () => 'POST',
+      fetchImpl,
+    })
+
+    // 没有 dsh_session，只要请求带着外部登录 Cookie 且接口判为管理员即可
+    const resolved = await auth.resolveIdentity({ cookie: 'databuff_sso=ticket', host: 'localhost:3080' })
+    expect(resolved).toEqual({ username: 'boss', isAdmin: true })
+    expect(seenCookie).toContain('databuff_sso=ticket')
+
+    // 外部接口判定非管理员 → 不授权（即使没有会话）
+    const nonAdmin = createDshLoginAuthService(store, {
+      external: () => external,
+      fetchImpl: async () => new Response(JSON.stringify({ username: 'alice', isAdmin: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    })
+    expect(await nonAdmin.resolveIdentity({ cookie: 'x=1' })).toEqual({ username: 'alice', isAdmin: false })
+
+    // 外部接口不可达时不抛错，退回本地会话身份；管理员会话本身直接放行
+    const unavailable = createDshLoginAuthService(store, {
+      external: () => external,
+      fetchImpl: async () => { throw new Error('connect ECONNREFUSED') },
+    })
+    expect(await unavailable.resolveIdentity({ cookie: 'x=1' })).toBeUndefined()
+    const session = store.create('root', true)
+    expect(await unavailable.resolveIdentity({ cookie: `dsh_session=${session.token}` }))
+      .toEqual({ username: 'root', isAdmin: true })
+  })
 })
 
 describe('web identity', () => {

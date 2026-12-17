@@ -36,6 +36,7 @@ import { createLoginHandler, createLogoutHandler, createLogoutRedirectHandler, c
 import { mountPrefix } from './mount-path.ts'
 import type { ExternalAuthConfig } from './external-auth.ts'
 import { createAdminRoutes } from './admin-api.ts'
+import { createPluginApiRoutes } from './plugin-api.ts'
 import { renderLoginPage, renderSetupPage } from './login-page.ts'
 import { provideWebRuntime, resolveDistIndex } from './web-runtime.ts'
 import { resolveDshHome } from './http-json.ts'
@@ -165,7 +166,6 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
   const users = new UserStore(ctx.credentials, credentialRef(`${config.password}_USERS`))
   const ownership = new OwnershipIndex(join(dataDir, 'ownership.json'))
   ctx.provide('dshLoginOwnership', ownership)
-  ctx.provide(DSH_LOGIN_AUTH_SERVICE, createDshLoginAuthService(store))
   const hosts = new TrustedHosts(join(dataDir, 'trusted-hosts.json'))
   // Live + persisted "默认用户工作空间" toggle: starts from config.defaultWorkspace
   // (default on) and can be flipped by an admin at runtime from the settings
@@ -233,6 +233,16 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     ...externalBase,
     url: config.authApiLocalhostUrl,
   }
+  // 宿主可选服务 dshLoginAuth：除原有会话校验外，另外提供「不依赖本地会话」
+  // 的身份判定（管理员会话或实时调外部认证接口），供 dsh-webapi 管理面做
+  // 管理员控制（API Key 配置页/接口），不要求浏览器先持有 dsh_session；
+  // 同时通过 whoami/isAdmin 与其他插件共享登录态（插件 HTTP API 复用同一实例）。
+  const loginAuth = createDshLoginAuthService(store, {
+    external: () => externalAuth,
+    externalLocalhost: () => externalAuthLocalhost,
+    checkMethod: () => config.authApiCheckMethod,
+  })
+  ctx.provide(DSH_LOGIN_AUTH_SERVICE, loginAuth)
   const loginDeps = {
     users,
     store,
@@ -397,6 +407,11 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     handler: createLogoutRedirectHandler(store, config.webBasePath),
   }), 'dsh-login: /logout')
   for (const route of createAdminRoutes({ users, store, hosts, defaultWorkspaceSetting, remoteWebUiSetting, sidebarSetting, remoteWebUiCompat, onRemoteWebUiApply: (enabled) => applyWithRetry(remoteWebUiCompat, enabled, config.remoteWebUiPublicBaseUrl, 3, 50), lanAccess })) {
+    ctx.effect(() => ctx.webServer.register({ ...route, auth: 'anonymous' }), `dsh-login: ${route.path}`)
+  }
+  // 插件对外 API（/api/dsh-login/v1/*）：exact 路由优先于网关 fallback，
+  // 匿名请求直接拿到结构化登录态而不是 302 跳登录页。
+  for (const route of createPluginApiRoutes({ auth: loginAuth })) {
     ctx.effect(() => ctx.webServer.register({ ...route, auth: 'anonymous' }), `dsh-login: ${route.path}`)
   }
   // Boot-time application of the remote-web-ui compatibility toggle. Deferred

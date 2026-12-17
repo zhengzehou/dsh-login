@@ -6,13 +6,13 @@ import { serveStatic } from './serve-static.ts'
 import { loginPath, mountPrefix, withBasePathVar } from './mount-path.ts'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { SessionStore } from './session.ts'
-import { buildCookieHeader, extractSessionToken } from './auth.ts'
+import { buildClearCookieHeader, buildCookieHeader, extractSessionToken } from './auth.ts'
 import { applyUiGate } from './ui-gate.ts'
 import type { Config } from './config.ts'
 import type { WebIdentity } from './web-auth.ts'
 import type { TrustedHosts } from './hosts.ts'
 import type { ExternalAuthConfig, FetchLike } from './external-auth.ts'
-import { fetchExternalSession, originFromRequest, pickExternalForRequest } from './external-auth.ts'
+import { fetchExternalSession, isExternalUnauthenticated, originFromRequest, pickExternalForRequest } from './external-auth.ts'
 import type { UserStore } from './users.ts'
 
 /**
@@ -246,6 +246,12 @@ export interface GatewayExternalDeps {
   users?: UserStore | undefined
 }
 
+/** 未登录时的跳转地址：配置了 loginRedirectUrl 用它，否则内置 /login（含挂载前缀）。 */
+function loginLocation(req: IncomingMessage, config: Config): string {
+  const configured = config.loginRedirectUrl
+  return configured === undefined || configured === '' ? loginPath(req, config.webBasePath) : configured
+}
+
 /**
  * Create the gateway handler used as the webserver fallback. The dsh-login
  * login wall runs first: no valid dsh-login cookie → 302 to /login for any
@@ -322,9 +328,7 @@ export function createGatewayHandler(
       // 未配置时保持原来的内置 /login。子路径部署（如反代挂在 /dsh/）下，
       // 代理通常剥掉前缀再转发，服务端看不到挂载点，只能靠标准的
       // X-Forwarded-Prefix 头补回前缀，否则浏览器会跳到站点根而不是插件。
-      const configured = config.loginRedirectUrl
-      const location = configured === undefined || configured === '' ? loginPath(req, config.webBasePath) : configured
-      res.writeHead(302, { Location: location })
+      res.writeHead(302, { Location: loginLocation(req, config) })
       res.end()
       return
     }
@@ -347,8 +351,14 @@ export function createGatewayHandler(
     // 注意：此处 session/token/pagePeer 已在上面算好；实时刷新成功后要更新局部
     // 变量并重算 peer，否则 index 注入与 UI gate 仍用旧角色。
     let refreshedPeer: unknown = undefined
-    const refresh = async (): Promise<void> => {
-      if (!config.authApiRealtimeCheck || !config.authApiCookieMode || external === undefined) return
+    /**
+     * 页面刷新时的实时校验。
+     * 返回 'unauthenticated' 表示外部接口**明确判定未登录**（401/403
+     * 或取不到用户名）：调用方需要撤销本地会话并跳转登录页；
+     * 接口不可达/5xx 仍按 authApiFailClosed 降级，返回 'ok'。
+     */
+    const refresh = async (): Promise<'ok' | 'unauthenticated'> => {
+      if (!config.authApiRealtimeCheck || !config.authApiCookieMode || external === undefined) return 'ok'
       let fresh: { username: string; isAdmin: boolean } | undefined
       try {
         const identityFromApi = await fetchExternalSession(
@@ -359,17 +369,19 @@ export function createGatewayHandler(
         )
         if (deps.users !== undefined) {
           const registered = await deps.users.upsertExternal(identityFromApi.username, identityFromApi.isAdmin).catch(() => undefined)
-          if (registered === undefined) return // 本地禁用账号：不刷新，沿用当前会话
+          if (registered === undefined) return 'ok' // 本地禁用账号：不刷新，沿用当前会话
         }
         fresh = { username: identityFromApi.username, isAdmin: identityFromApi.isAdmin }
-      } catch {
+      } catch (error) {
+        // 明确未登录：不算“接口不可达”，必须拦截本地会话。
+        if (isExternalUnauthenticated(error)) return 'unauthenticated'
         // 接口不可达：按 authApiFailClosed 决定降级策略。
         if (config.authApiFailClosed) fresh = { username: session.user, isAdmin: false }
-        else return
+        else return 'ok'
       }
-      if (fresh === undefined) return
+      if (fresh === undefined) return 'ok'
       const changed = fresh.username !== session.user || fresh.isAdmin !== session.isAdmin
-      if (!changed) return
+      if (!changed) return 'ok'
       // 撤销旧 token 并签发新会话：peer 缓存按 token 键控，换 token 即失效。
       store.revoke(token)
       const created = store.create(fresh.username, fresh.isAdmin)
@@ -380,6 +392,7 @@ export function createGatewayHandler(
       if (admitted === undefined && token !== undefined) {
         refreshedPeer = identity?.peerForSession(token, { username: session.user, isAdmin: session.isAdmin })
       }
+      return 'ok'
     }
 
     // Whole-UI role gating (config.uiRoleGate): an ordinary user's index
@@ -388,8 +401,17 @@ export function createGatewayHandler(
     // by serveStatic only for the index document, and the session was just
     // verified above, so the per-request closure sees the live identity.
     // Admins (and deployments with the gate off) get the unmodified render.
-    const render = async (): Promise<string> => {
-      await refresh()
+    // 返回 null 表示已直接写出 302（外部接口判定未登录），serveStatic 不再写 200。
+    const render = async (): Promise<string | null> => {
+      const outcome = await refresh()
+      if (outcome === 'unauthenticated') {
+        // 外部接口明确判定未登录：撤销本地会话、清 Cookie 并跳登录页。
+        if (token !== undefined) store.revoke(token)
+        res.setHeader('Set-Cookie', buildClearCookieHeader())
+        res.writeHead(302, { Location: loginLocation(req, config) })
+        res.end()
+        return null
+      }
       // 只在 index 文档渲染时复查用户工作区：目录或工作区注册被删除后，
       // 页面刷新即重新创建/注册并播种会话，不需要用户手动清 Cookie 或发 /api 请求。
       if (deps.provisioner !== undefined) {

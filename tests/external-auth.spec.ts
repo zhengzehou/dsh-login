@@ -4,6 +4,7 @@ import {
   fetchExternalIdentity,
   fetchExternalSession,
   isAdminFromPayload,
+  isExternalUnauthenticated,
   isLoopbackHostHeader,
   normalizeExternalUsername,
   originFromRequest,
@@ -143,7 +144,7 @@ describe('fetchExternalIdentity', () => {
       return jsonResponse({ username: 'alice@example.com', isAdmin: true })
     }
     const identity = await fetchExternalIdentity(credentials, {}, config, stub)
-    expect(identity).toEqual({ username: normalizeExternalUsername('alice@example.com'), isAdmin: true })
+    expect(identity).toEqual({ username: normalizeExternalUsername('alice@example.com'), isAdmin: true, roles: ['admin'] })
     expect(seenUrl).toBe(config.url)
     expect(seenInit?.method).toBe('POST')
     expect(JSON.parse(String(seenInit?.body))).toEqual(credentials)
@@ -215,7 +216,7 @@ describe('fetchExternalSession', () => {
       userField: 'data.user.name',
       adminField: 'data.user.role',
     }, stub)
-    expect(identity).toEqual({ username: 'alice', isAdmin: true })
+    expect(identity).toEqual({ username: 'alice', isAdmin: true, roles: ['admin'] })
     expect(seenUrl).toBe(config.url)
     expect(sent.get('cookie')).toBe('sso=abc')
     expect(sent.get('accept')).toBe('application/json')
@@ -244,5 +245,52 @@ describe('fetchExternalSession', () => {
     const stub: FetchLike = async () => jsonResponse({ loggedIn: false })
     await expect(fetchExternalSession({ cookie: 'sso=abc' }, { ...config, method: 'GET' }, stub))
       .rejects.toThrow('未返回用户名')
+  })
+
+  it('marks an empty username as an explicit unauthenticated result', async () => {
+    const stub: FetchLike = async () => jsonResponse({
+      authRequired: false,
+      authenticated: false,
+      testMode: true,
+      isAdmin: false,
+      role: 'operations',
+      username: '',
+    })
+    const error = await fetchExternalSession({ cookie: 'sso=abc' }, { ...config, method: 'GET' }, stub).catch((e: unknown) => e)
+    expect(isExternalUnauthenticated(error)).toBe(true)
+    expect((error as ExternalAuthError).status).toBe(401)
+  })
+
+  it('treats a non-empty username as logged in even when an unrelated authenticated flag is false', async () => {
+    // 真实接口（DshAuthController）的 authenticated 字段表示“是否开启认证”，不是登录状态；
+    // 只有 username 才是身份来源，不能因为 authenticated=false 误判已登录用户。
+    const stub: FetchLike = async () => jsonResponse({
+      authRequired: false,
+      authenticated: false,
+      testMode: true,
+      isAdmin: false,
+      role: 'operations',
+      username: 'dsh-test-user',
+    })
+    await expect(fetchExternalSession({ cookie: 'sso=abc' }, { ...config, method: 'GET' }, stub))
+      .resolves.toEqual({ username: 'dsh-test-user', isAdmin: false, roles: ['operations'] })
+  })
+
+  it('distinguishes explicit unauthenticated (401/403) from unavailable (5xx, network error)', async () => {
+    const unauthorized: FetchLike = async () => jsonResponse({ error: 'nope' }, 401)
+    const e401 = await fetchExternalSession({ cookie: 'sso=abc' }, { ...config, method: 'GET' }, unauthorized).catch((e: unknown) => e)
+    expect(isExternalUnauthenticated(e401)).toBe(true)
+
+    const forbidden: FetchLike = async () => jsonResponse({ error: 'nope' }, 403)
+    const e403 = await fetchExternalSession({ cookie: 'sso=abc' }, { ...config, method: 'GET' }, forbidden).catch((e: unknown) => e)
+    expect(isExternalUnauthenticated(e403)).toBe(true)
+
+    const serverError: FetchLike = async () => jsonResponse({ error: 'boom' }, 503)
+    const e503 = await fetchExternalSession({ cookie: 'sso=abc' }, { ...config, method: 'GET' }, serverError).catch((e: unknown) => e)
+    expect(isExternalUnauthenticated(e503)).toBe(false)
+
+    const down: FetchLike = async () => { throw new Error('network down') }
+    const enet = await fetchExternalSession({ cookie: 'sso=abc' }, { ...config, method: 'GET' }, down).catch((e: unknown) => e)
+    expect(isExternalUnauthenticated(enet)).toBe(false)
   })
 })

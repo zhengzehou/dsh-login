@@ -174,6 +174,8 @@ authApiCheckMethod: 'GET'                              # Cookie 模式的校验�
 
 校验成功：立即创建本地会话、在页面响应上写入 `dsh_session` Cookie 并正常提供页面；后续请求只看本地会话，**不再调用外部接口**。同时把该身份**自动登记到账号列表**（标记为「外部」、用不可知的随机密码哈希、无法走本地密码登录），管理面板的在线状态由本地会话数实时统计。校验失败、接口不可达、非 2xx 或缺少用户名：302 到 `loginRedirectUrl`，不下发 Cookie。
 
+未登录判定：响应 HTTP 401/403、或用户名字段缺失/为空/非字符串，都算**明确未登录**；登录状态只看用户名字段，响应里的 `authenticated` 等其他布尔字段不参与判断（仓库配套的 `DshAuthController` 里 `authenticated` 表示「是否开启认证」的开关，与访客是否登录无关）。实时校验（`authApiRealtimeCheck`）时即使浏览器还持有有效的本地 `dsh_session`，明确未登录也会撤销该会话、清掉 `dsh_session` Cookie 并 302 到登录页；只有网络错误、超时、5xx、非法 JSON 等“接口不可达”才按 `authApiFailClosed` 降级处理（默认降为普通用户继续渲染，不会踢回登录页）。
+
 浏览器标记：页面渲染时，网关按本地会话的 `isAdmin` 在 `</head>` 前注入同步脚本——管理员写入 `localStorage.dsh_admin = "zmzAdmin"`，普通用户执行 `removeItem("dsh_admin")` 清除旧值。该标记只供前端识别角色，真正的权限判定始终以服务端会话为准。
 
 注意：`cookie` 头在 Cookie 模式下总是透传，`authApiForwardHeaders` 可追加其他头（如 SSO token）。若 DSH 与外部系统不在同一域，必须保证该 Cookie 会随 DSH 页面请求到达 DSH 服务端（同父域或同域反向代理），否则接口拿不到它。
@@ -187,6 +189,53 @@ authApiCheckMethod: 'GET'                              # Cookie 模式的校验�
 - 外部账号在面板中「禁用」后会立即失效：本地会话被吊销，后续校验也会被拒（fail-closed）。删除同理。但已发放的会话到期前若未走校验仍有效；需要即时吊销请禁用/删除用户或缩短 `sessionTtl`。
 - `loginRedirectUrl` 默认 `http://localhost:5173/databuff/`（外部系统登录页）。这台机器之外的访客打开时会跳到**他自己机器上**的 localhost:5173，生产部署务必用环境变量 `DSH_LOGIN_LOGIN_REDIRECT_URL` 改成真实域名/地址。
 - 若 `loginRedirectUrl` 在另一个域，注意 `dsh_session` 的 `SameSite=Strict` 会让跨域跳回后的首个请求不带 Cookie；建议同域部署或加同域回跳中转页。不要把 `loginRedirectUrl` 指回 `/login` 本身，否则会形成重定向环。
+
+## 插件 API（给其他插件调用）
+
+dsh-login 通过两条通道向其他 DSH 插件暴露当前访客的登录态，判定口径统一：
+
+| 通道 | 面向 | 入口 |
+|------|------|------|
+| Cordis 服务 | 插件服务端 | `ctx.get('dshLoginAuth')`（`version: 1`） |
+| HTTP API | 插件前端 / 浏览器脚本 | `/api/dsh-login/v1/*`（同源，自动带 Cookie） |
+
+**身份结构**：`{ username, isAdmin, roles, source }`。权限判定仍以 `isAdmin` 为准；`roles` 透传外部认证接口返回的 `role` / `roles` 字段（去重，最多 32 个，单个最长 64 字符），未提供时按 `isAdmin` 派生为 `["admin"]` / `["user"]`；`source` 为 `local`（本地会话）或 `external`（外部实时校验）。
+
+**Cordis 服务** `ctx.get('dshLoginAuth')`（在请求处理时惰性获取，不要求 `inject` 顺序；用 `typeof svc.whoami === 'function'` 做兼容探测）：
+
+- `version`：`1`
+- `authenticate(headers)`：原有行为，仅按 `dsh_session` 校验，返回 `{ username, isAdmin }` 或 `undefined`
+- `resolveIdentity(headers)`：原有行为，管理员会话直接返回，否则实时调外部认证接口（返回基础身份，不含 `roles`）
+- `whoami(headers)`：完整登录态，永不抛错，返回 `{ state, authenticated, verified, user, expiresAt?, checkedAt, reason? }`
+- `isAdmin(headers)`：`Promise<boolean>`，等价于 `whoami` 结果中 `user.isAdmin === true`
+
+**HTTP API**（exact 路由 + 匿名可达，只读 GET；响应带 `Cache-Control: no-store`、`Vary: Cookie`；非 GET 返回 405）：
+
+- `GET /api/dsh-login/v1/session`：永远返回 200（匿名也不会 302/401），响应体为 `{ apiVersion: 1, state, authenticated, verified, user, expiresAt?, checkedAt, reason? }`
+- `GET /api/dsh-login/v1/capabilities`：同上字段 + `capabilities`（当前身份可用的 `methods` / `domains` / `uiPlugins`；未登录或不可判定时为 `null`）
+
+`state` 为三态：`authenticated`（已登录）、`anonymous`（明确未登录）、`unavailable`（无本地会话且外部接口不可达，无法判定）。`reason` 取值：`no-session`、`external-unauthenticated`、`external-unavailable`。
+
+**判定口径**：
+
+- 配置了外部认证接口时，**每次调用都实时请求外部接口**（不缓存），外部结果即事实来源。外部明确未登录（HTTP 401/403 或用户名为空）→ `state: "anonymous"`，即使浏览器还持有旧的 `dsh_session` 也如实报告匿名。
+- 外部接口不可达（网络错误、超时、5xx、非法 JSON）：有本地 `dsh_session` 则降级返回本地身份（`state: "authenticated"`、`verified: false`、`reason: "external-unavailable"`）；没有本地会话则 `state: "unavailable"`。
+- 未配置外部接口（纯本地用户库模式）时只看本地会话：命中为 `authenticated`，否则 `anonymous`（`reason: "no-session"`），均 `verified: true`。
+- 响应示例：
+
+```json
+{
+  "apiVersion": 1,
+  "state": "authenticated",
+  "authenticated": true,
+  "verified": true,
+  "user": { "username": "alice", "isAdmin": false, "roles": ["operations"], "source": "external" },
+  "checkedAt": 1797500000000
+}
+```
+
+- 现有 `/api/auth/me`、`/api/auth/capabilities` 与 `dshLoginAuth.authenticate` / `resolveIdentity` 保持不变，新接口只做加法；响应绝不下发 `dsh_session`、外部 Cookie 或密码相关字段。
+- 本 API 只提供身份查询（只读），不改变任何授权边界，也不提供登录/登出/用户管理写操作（继续走 `/api/auth/*`）。
 
 ## 安全说明
 
@@ -263,6 +312,7 @@ src/
 ├── remote-web-ui-compat.ts  # 写入 remote-web-ui 的 enabled+requirePairingForLan+publicBaseUrl（settings 驱动、实时）
 ├── capabilities.ts  # 能力发现（deriveCapabilities）+ 读探针分类（isReadProbe）
 ├── admin-api.ts      # /api/auth/me + /api/auth/admin/* JSON 路由（设置面板后端）
+├── plugin-api.ts     # 插件对外 HTTP API：/api/dsh-login/v1/session + /capabilities
 ├── auth.ts           # Cookie 管理 + 常量时间比较工具
 ├── gateway.ts        # 认证网关 fallback（登录墙 + serveStatic + peer-aware 首页渲染 + 旧版 connection.authorizeIndex）
 ├── login-api.ts      # POST /api/auth/login + logout + setup

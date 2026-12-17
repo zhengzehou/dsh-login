@@ -25,6 +25,7 @@ const base: Config = {
   authApiForwardHeaders: ['x-default'],
   authApiTimeoutMs: 5000,
   authApiUserField: 'username',
+  authApiAuthenticatedField: 'authenticated',
   authApiAdminField: 'isAdmin',
   authApiAdminRoles: ['admin'],
   loginRedirectUrl: '/login',

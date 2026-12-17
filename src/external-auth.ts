@@ -119,16 +119,34 @@ export interface ExternalAuthConfig {
 export interface ExternalIdentity {
   username: string
   isAdmin: boolean
+  /**
+   * 角色列表（插件 API 透传用）：优先采用外部响应里的 role / roles 与
+   * adminField 的非布尔值（保持原始字符串，去重、限量）；响应未提供角色时
+   * 按 isAdmin 派生为 ['admin'] 或 ['user']。
+   */
+  roles: string[]
 }
 
 /** 外部接口调用失败（网络、状态码、响应结构不合法）。 */
 export class ExternalAuthError extends Error {
   readonly status: number | undefined
-  constructor(message: string, status?: number) {
+  /**
+   * 接口是否**明确判定未登录**：HTTP 401/403，或 2xx 响应却取不到非空用户名。
+   * 为 false 时属于接口不可达/异常（网络错误、超时、5xx、非法 JSON），
+   * 调用方应走失败降级而非踢出会话语义。
+   */
+  readonly unauthenticated: boolean
+  constructor(message: string, status?: number, unauthenticated = false) {
     super(message)
     this.name = 'ExternalAuthError'
     this.status = status
+    this.unauthenticated = unauthenticated
   }
+}
+
+/** 该错误是否表示外部接口明确判定“未登录”。 */
+export function isExternalUnauthenticated(error: unknown): boolean {
+  return error instanceof ExternalAuthError && error.unauthenticated
 }
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
@@ -188,15 +206,54 @@ export function isAdminFromPayload(payload: unknown, config: ExternalAuthConfig)
     || matchesRole(readField(payload, 'roles'), config.adminRoles)
 }
 
-/** 从接口响应中读出归一化的身份；用户名缺失即视为校验失败。 */
+/** 角色透传的数量与长度上限，避免外部响应夹带超长/超多角色值。 */
+const MAX_ROLES = 32
+const MAX_ROLE_LENGTH = 64
+
+function pushRole(target: string[], value: string | number): void {
+  if (target.length >= MAX_ROLES) return
+  const text = String(value).trim()
+  if (text === '' || text.length > MAX_ROLE_LENGTH) return
+  if (!target.includes(text)) target.push(text)
+}
+
+function collectRoles(target: string[], value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (target.length >= MAX_ROLES) break
+      if (typeof item === 'string' || typeof item === 'number') pushRole(target, item)
+    }
+    return
+  }
+  if (typeof value === 'string' || typeof value === 'number') pushRole(target, value)
+}
+
+/**
+ * 从接口响应读取角色列表：透传 adminField（非布尔时）以及常见的
+ * role / roles 字段，按出现顺序去重；未提供时返回空数组。
+ */
+export function rolesFromPayload(payload: unknown, config: ExternalAuthConfig): string[] {
+  const roles: string[] = []
+  const direct = readField(payload, config.adminField)
+  if (typeof direct !== 'boolean') collectRoles(roles, direct)
+  collectRoles(roles, readField(payload, 'role'))
+  collectRoles(roles, readField(payload, 'roles'))
+  return roles
+}
+
+/** 从接口响应中读出归一化的身份；未登录即抛带 unauthenticated 标记的错误。 */
 function identityFromPayload(payload: unknown, config: ExternalAuthConfig): ExternalIdentity {
   const rawUsername = readField(payload, config.userField)
   if (typeof rawUsername !== 'string' || rawUsername.trim() === '') {
-    throw new ExternalAuthError('外部登录接口未返回用户名')
+    throw new ExternalAuthError('外部登录接口未返回用户名', 401, true)
   }
+  const isAdmin = isAdminFromPayload(payload, config)
+  const roles = rolesFromPayload(payload, config)
+  if (roles.length === 0) roles.push(isAdmin ? 'admin' : 'user')
   return {
     username: normalizeExternalUsername(rawUsername),
-    isAdmin: isAdminFromPayload(payload, config),
+    isAdmin,
+    roles,
   }
 }
 
@@ -215,7 +272,9 @@ async function requestIdentity(
     throw new ExternalAuthError(`外部登录接口不可达: ${message}`)
   }
   if (!response.ok) {
-    throw new ExternalAuthError(`外部登录接口返回 ${String(response.status)}`, response.status)
+    // 401/403 是外部系统明确拒绝（未登录/无权限）；5xx 等算接口异常，不踢会话。
+    const unauthenticated = response.status === 401 || response.status === 403
+    throw new ExternalAuthError(`外部登录接口返回 ${String(response.status)}`, response.status, unauthenticated)
   }
   let payload: unknown
   try {

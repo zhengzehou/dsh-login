@@ -69,6 +69,7 @@ const config: Config = {
   authApiForwardHeaders: [],
   authApiTimeoutMs: 5000,
   authApiUserField: 'username',
+  authApiAuthenticatedField: 'authenticated',
   authApiAdminField: 'isAdmin',
   authApiAdminRoles: ['admin'],
   loginRedirectUrl: '',
@@ -483,6 +484,86 @@ describe('gateway handler', () => {
     expect(res.status).toBe(302)
     expect(res.headers.get('location')).toBe('https://sso.example.com/login')
     expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('revokes a local session and redirects when the live API reports unauthenticated (empty username)', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('alice', false)
+    const fetchImpl: FetchLike = async () => new Response(JSON.stringify({
+      authRequired: false,
+      authenticated: false,
+      testMode: true,
+      isAdmin: false,
+      role: 'operations',
+      username: '',
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+    const cfg = { ...config, distIndex, authApiCookieMode: true, authApiRealtimeCheck: true, loginRedirectUrl: 'http://localhost:5173/databuff/' }
+    const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe('http://localhost:5173/databuff/')
+    const setCookie = res.headers.get('set-cookie') ?? ''
+    expect(setCookie).toContain('dsh_session=;')
+    expect(setCookie).toContain('Max-Age=0')
+    expect(store.verify(session.token)).toBeUndefined()
+    expect(res.body).toBe('')
+  })
+
+  it('keeps serving a logged-in user when the API returns a non-empty username with authenticated=false', { timeout: 60_000 }, async () => {
+    const { ctx, port } = await bootServer()
+    const dist = join(root!, 'dist')
+    await mkdir(dist, { recursive: true })
+    const distIndex = join(dist, 'index.html')
+    await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+    const store = new SessionStore(3600)
+    const session = store.create('dsh-test-user', false)
+    const fetchImpl: FetchLike = async () => new Response(JSON.stringify({
+      authRequired: false,
+      authenticated: false,
+      testMode: true,
+      isAdmin: false,
+      role: 'operations',
+      username: 'dsh-test-user',
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+    const cfg = { ...config, distIndex, authApiCookieMode: true, authApiRealtimeCheck: true }
+    const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+    ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+    const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+    expect(res.status).toBe(200)
+    expect(res.body).toContain('shell')
+    expect(store.verify(session.token)).toBeDefined()
+  })
+
+  it('revokes a local session and redirects when the live API returns 401 or an empty username', { timeout: 60_000 }, async () => {
+    for (const response of [
+      new Response(JSON.stringify({ authenticated: false, username: '' }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } }),
+      new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } }),
+    ]) {
+      const { ctx, port } = await bootServer()
+      const dist = join(root!, 'dist')
+      await mkdir(dist, { recursive: true })
+      const distIndex = join(dist, 'index.html')
+      await writeFile(distIndex, '<html><head></head><body>shell</body></html>')
+      const store = new SessionStore(3600)
+      const session = store.create('alice', true)
+      const fetchImpl: FetchLike = async () => response.clone()
+      const cfg = { ...config, distIndex, authApiCookieMode: true, authApiRealtimeCheck: true }
+      const handler = createGatewayHandler(ctx, cfg, store, undefined, { external: externalConfig, fetchImpl })
+      ctx.effect(() => ctx.webServer.registerFallback({ handler, auth: 'anonymous' }), 'gateway')
+      const res = await request(port, '/', { headers: { Cookie: `dsh_session=${session.token}` } })
+      expect(res.status).toBe(302)
+      expect(res.headers.get('location')).toBe('/login')
+      expect(res.headers.get('set-cookie')).toContain('Max-Age=0')
+      expect(store.verify(session.token)).toBeUndefined()
+      await ctx.fiber.dispose()
+    }
   })
 
   it.each([true, false])('syncs the dsh_admin localStorage flag from the session role (isAdmin=%s)', async (isAdmin) => {

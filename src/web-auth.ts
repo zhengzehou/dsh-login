@@ -32,7 +32,15 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { extractSessionToken } from './auth.ts'
 import { tagPeer, type PeerUser } from './dispatch-guard.ts'
-import type { SessionStore } from './session.ts'
+import type { Session, SessionStore } from './session.ts'
+import {
+  fetchExternalSession,
+  isExternalUnauthenticated,
+  originFromRequest,
+  pickExternalForRequest,
+  type ExternalAuthConfig,
+  type FetchLike,
+} from './external-auth.ts'
 
 /** Request headers as either the Fetch `Headers` or a node:http record. */
 export type HeaderSource = Headers | Readonly<Record<string, string | readonly string[] | undefined>>
@@ -44,8 +52,65 @@ export interface DshLoginIdentity {
   isAdmin: boolean
 }
 
+/** 完整登录身份（插件 API 用）：基础身份 + 角色列表 + 来源。 */
+export interface DshLoginUser extends DshLoginIdentity {
+  /** 角色列表：外部接口透传原始 role/roles，本地用户按 isAdmin 派生。 */
+  roles: string[]
+  /** 身份来源：本地 dsh_session 会话或外部实时校验。 */
+  source: 'local' | 'external'
+}
+
+/** 登录态三态：已登录 / 明确未登录 / 无法判定（外部接口不可达且无本地会话）。 */
+export type DshLoginAuthState = 'authenticated' | 'anonymous' | 'unavailable'
+
+/** whoami 的返回结构（同时作为 HTTP /api/dsh-login/v1/session 的响应体）。 */
+export interface DshLoginWhoAmI {
+  state: DshLoginAuthState
+  authenticated: boolean
+  /** 本次判定是否未经降级：实时校验成功、外部明确拒绝，或纯本地模式直接命中/未命中。 */
+  verified: boolean
+  user: DshLoginUser | null
+  /** 本地 dsh_session 的过期时间戳（仅在存在本地会话时有值）。 */
+  expiresAt?: number
+  /** 判定时刻（毫秒时间戳）。 */
+  checkedAt: number
+  /** 未登录或降级原因：no-session / external-unauthenticated / external-unavailable。 */
+  reason?: string
+}
+
 export interface DshLoginAuthService {
+  /** 服务契约版本：新增字段为加法，破坏性改动升版本。 */
+  version: 1
+  /** 本地会话校验（仅看 dsh_session Cookie），供既有链路使用。 */
   authenticate(headers: HeaderSource | undefined): DshLoginIdentity | undefined
+  /**
+   * 不依赖本地会话的身份判定：管理员会话直接返回；否则用请求自带的外部
+   * 登录 Cookie 实时调外部认证接口，返回当前访客身份（含 isAdmin）。
+   * 供管理面（如 API Key 配置页）按管理员权限控制，不要求已有 dsh_session。
+   * 未配置外部接口或接口不可达时退回本地会话身份（可能为 undefined）。
+   */
+  resolveIdentity(headers: HeaderSource | undefined): Promise<DshLoginIdentity | undefined>
+  /**
+   * 插件 API：解析请求的完整登录态（含用户名、isAdmin、角色透传）。
+   * 配置了外部接口时每次调用都实时请求外部认证接口，外部结果是事实来源；
+   * 外部明确未登录即返回 anonymous；外部不可达时退回本地会话（verified=false），
+   * 无本地会话则返回 unavailable。永不抛错。
+   */
+  whoami(headers: HeaderSource | undefined): Promise<DshLoginWhoAmI>
+  /** 插件 API：当前请求是否为已登录管理员（按 whoami 结果判定）。 */
+  isAdmin(headers: HeaderSource | undefined): Promise<boolean>
+}
+
+/** 外部认证接口解析选项（供 resolveIdentity 使用）。 */
+export interface DshLoginAuthOptions {
+  /** 普通（域名/反代）场景的外部认证配置 */
+  external?: () => ExternalAuthConfig | undefined
+  /** loopback 场景的外部认证配置 */
+  externalLocalhost?: () => ExternalAuthConfig | undefined
+  /** Cookie 模式校验方法（GET/POST） */
+  checkMethod?: () => string
+  /** 测试可注入的 fetch 实现 */
+  fetchImpl?: FetchLike
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -111,10 +176,152 @@ export function sessionFromHeaders(
   return { token, user: { username: session.user, isAdmin: session.isAdmin } }
 }
 
-export function createDshLoginAuthService(store: SessionStore): DshLoginAuthService {
+/** 本地会话的完整身份（角色按 isAdmin 派生，与本地用户库模型一致）。 */
+function localUser(session: Session): DshLoginUser {
   return {
+    username: session.user,
+    isAdmin: session.isAdmin,
+    roles: [session.isAdmin ? 'admin' : 'user'],
+    source: 'local',
+  }
+}
+
+/** 读取请求 Cookie 对应的本地会话（含过期时间）。 */
+function localSession(headers: HeaderSource | undefined, store: SessionStore): Session | undefined {
+  const token = tokenFromHeaders(headers)
+  return token === undefined ? undefined : store.verify(token)
+}
+
+function tokenFromHeaders(headers: HeaderSource | undefined): string | undefined {
+  return extractSessionToken(readHeader(headers, 'cookie'))
+}
+
+export function createDshLoginAuthService(
+  store: SessionStore,
+  options: DshLoginAuthOptions = {},
+): DshLoginAuthService {
+  const whoami = async (headers: HeaderSource | undefined): Promise<DshLoginWhoAmI> => {
+    const source: HeaderSource = headers ?? {}
+    const checkedAt = Date.now()
+    const local = localSession(headers, store)
+    const external = pickExternalForRequest(
+      options.external?.(),
+      options.externalLocalhost?.(),
+      source,
+    )
+    // 纯本地用户库模式：没有外部接口，本地会话就是权威。
+    if (external === undefined) {
+      if (local === undefined) {
+        return {
+          state: 'anonymous',
+          authenticated: false,
+          verified: true,
+          user: null,
+          checkedAt,
+          reason: 'no-session',
+        }
+      }
+      return {
+        state: 'authenticated',
+        authenticated: true,
+        verified: true,
+        user: localUser(local),
+        expiresAt: local.expiresAt,
+        checkedAt,
+      }
+    }
+    // 外部接口模式：每次调用都实时校验，外部结果是事实来源。
+    try {
+      const identity = await fetchExternalSession(
+        source,
+        { ...external, method: options.checkMethod?.() ?? external.method },
+        options.fetchImpl,
+        originFromRequest(source, 'http'),
+      )
+      return {
+        state: 'authenticated',
+        authenticated: true,
+        verified: true,
+        user: {
+          username: identity.username,
+          isAdmin: identity.isAdmin,
+          roles: identity.roles,
+          source: 'external',
+        },
+        ...(local !== undefined && local.user === identity.username ? { expiresAt: local.expiresAt } : {}),
+        checkedAt,
+      }
+    } catch (error) {
+      if (isExternalUnauthenticated(error)) {
+        // 外部明确判定未登录：即使本地还有旧会话也如实报告匿名。
+        return {
+          state: 'anonymous',
+          authenticated: false,
+          verified: true,
+          user: null,
+          checkedAt,
+          reason: 'external-unauthenticated',
+        }
+      }
+      // 外部不可达：有本地会话则降级使用本地会话身份（verified=false）；
+      // 连本地会话也没有则返回 unavailable，让调用方决定如何处理。
+      if (local !== undefined) {
+        return {
+          state: 'authenticated',
+          authenticated: true,
+          verified: false,
+          user: localUser(local),
+          expiresAt: local.expiresAt,
+          checkedAt,
+          reason: 'external-unavailable',
+        }
+      }
+      return {
+        state: 'unavailable',
+        authenticated: false,
+        verified: false,
+        user: null,
+        checkedAt,
+        reason: 'external-unavailable',
+      }
+    }
+  }
+
+  return {
+    version: 1,
     authenticate(headers) {
       return sessionFromHeaders(headers, store)?.user
+    },
+    async resolveIdentity(headers) {
+      const session = sessionFromHeaders(headers, store)?.user
+      // 管理员会话直接放行，避免每次管理面请求都打外部接口。
+      if (session?.isAdmin === true) return session
+      const source: HeaderSource = headers ?? {}
+      const external = pickExternalForRequest(
+        options.external?.(),
+        options.externalLocalhost?.(),
+        source,
+      )
+      if (external !== undefined) {
+        try {
+          const identity = await fetchExternalSession(
+            source,
+            { ...external, method: options.checkMethod?.() ?? external.method },
+            options.fetchImpl,
+            originFromRequest(source, 'http'),
+          )
+          // 外部接口是角色的事实来源：直接采用外部返回的身份（管理员或普通用户）。
+          // 保持既有契约只返回基础身份（roles 走 whoami / HTTP 插件 API）。
+          return { username: identity.username, isAdmin: identity.isAdmin }
+        } catch {
+          // 外部接口不可达/未登录：退回本地会话身份；都没有则交给 admin token 兜底。
+        }
+      }
+      return session
+    },
+    whoami,
+    async isAdmin(headers) {
+      return (await whoami(headers)).user?.isAdmin === true
     },
   }
 }

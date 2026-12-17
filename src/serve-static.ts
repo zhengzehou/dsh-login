@@ -52,12 +52,13 @@ const STATIC_MISS_CODES: ReadonlySet<string | undefined> = new Set([
  * @param distIndex - absolute path of index.html inside distRoot.
  * @param authorizeIndex - authenticates an index response before its bytes are read.
  * @param renderIndex - produces the index.html body (structured injection
- * rendering) for the dist root and configured index path.
+ * rendering) for the dist root and configured index path; returning null means
+ * the render callback already wrote the response (e.g. 302 to the login page).
  */
 export async function serveStatic(
   pathname: string, res: ServerResponse, distRoot: string, distIndex: string,
   authorizeIndex: () => boolean,
-  renderIndex: () => Promise<string>,
+  renderIndex: () => Promise<string | null>,
 ): Promise<void> {
   const target = resolve(normalize(join(distRoot, pathname)))
   // Traversal rejection: the target must be distRoot itself (`/`) or stay under
@@ -73,7 +74,9 @@ export async function serveStatic(
   try {
     if (target === distRoot || target === distIndex) {
       if (!authorizeIndex()) return
-      body = await renderIndex()
+      const rendered = await renderIndex()
+      if (rendered === null) return
+      body = rendered
       type = HTML_MIME
     } else {
       body = await readFile(target)

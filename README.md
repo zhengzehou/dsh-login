@@ -212,6 +212,17 @@ so local password login is impossible); the panel's online status is counted
 from live local sessions. On failure (unreachable, non-2xx, or no username) the
 gateway 302s to `loginRedirectUrl` without issuing a cookie.
 
+Explicit unauthenticated vs. unavailable: HTTP 401/403, or a missing/empty/
+non-string username all count as **explicitly unauthenticated**. Only the
+username field decides login state — an `authenticated` flag in the payload is
+ignored (the bundled `DshAuthController` returns `authenticated` as the
+"auth required" switch, not the visitor's login state). During the live check
+(`authApiRealtimeCheck`) even a browser holding a valid local `dsh_session` is
+intercepted: the session is revoked, the `dsh_session` cookie is cleared, and
+the gateway 302s to the login page. Only transport errors, timeouts, 5xx and
+malformed JSON count as "unavailable" and fall back to `authApiFailClosed`
+(default: degrade to an ordinary user and keep serving the page).
+
 Browser marker: while rendering the page, the gateway injects a synchronous
 script before `</head>` based on the local session's `isAdmin` — admins get
 `localStorage.dsh_admin = "zmzAdmin"`, ordinary users get
@@ -245,6 +256,85 @@ their own localhost, so override `DSH_LOGIN_LOGIN_REDIRECT_URL` with a real
 host for production. If `loginRedirectUrl` is on another domain,
 `SameSite=Strict` will drop the cookie on the cross-site return leg — use a
 same-domain return page. Never point `loginRedirectUrl` at `/login` itself.
+
+## Plugin API (for other plugins)
+
+dsh-login exposes the current visitor's login state to other DSH plugins through
+two channels with identical semantics:
+
+| Channel | Audience | Entry point |
+|---------|----------|-------------|
+| Cordis service | plugin server code | `ctx.get('dshLoginAuth')` (`version: 1`) |
+| HTTP API | plugin frontends / browser scripts | `/api/dsh-login/v1/*` (same-origin, cookies sent automatically) |
+
+**Identity shape**: `{ username, isAdmin, roles, source }`. Authorization still
+uses `isAdmin`; `roles` passes through the external auth API's `role` / `roles`
+fields (deduplicated, max 32 entries, max 64 chars each), falling back to
+`["admin"]` / `["user"]` derived from `isAdmin` when absent; `source` is `local`
+(local session) or `external` (live external check).
+
+**Cordis service** `ctx.get('dshLoginAuth')` (look it up lazily while handling a
+request — no `inject` ordering required; feature-detect with
+`typeof svc.whoami === 'function'`):
+
+- `version`: `1`
+- `authenticate(headers)`: unchanged — verifies only `dsh_session`, returns
+  `{ username, isAdmin }` or `undefined`
+- `resolveIdentity(headers)`: unchanged — admin session short-circuit, otherwise
+  live external check (base identity only, no `roles`)
+- `whoami(headers)`: full login state, never throws; returns
+  `{ state, authenticated, verified, user, expiresAt?, checkedAt, reason? }`
+- `isAdmin(headers)`: `Promise<boolean>`, equivalent to `whoami`'s
+  `user.isAdmin === true`
+
+**HTTP API** (exact routes, reachable anonymously, read-only GET; responses
+carry `Cache-Control: no-store` and `Vary: Cookie`; non-GET returns 405):
+
+- `GET /api/dsh-login/v1/session`: always 200 (no 302/401 when anonymous), body
+  `{ apiVersion: 1, state, authenticated, verified, user, expiresAt?, checkedAt, reason? }`
+- `GET /api/dsh-login/v1/capabilities`: same fields plus `capabilities` (the
+  identity's `methods` / `domains` / `uiPlugins`; `null` when anonymous or
+  indeterminate)
+
+`state` is tri-state: `authenticated`, `anonymous` (explicitly logged out), or
+`unavailable` (no local session and the external API is unreachable, so no
+verdict is possible). `reason` is one of `no-session`,
+`external-unauthenticated`, `external-unavailable`.
+
+**Resolution rules**:
+
+- When an external auth API is configured, **every call hits it live** (no
+  caching) and the external result is authoritative. Explicit external
+  rejection (HTTP 401/403 or empty username) gives `state: "anonymous"` even if
+  the browser still holds an old `dsh_session`.
+- When the external API is unavailable (network error, timeout, 5xx, malformed
+  JSON): with a valid local `dsh_session` the local identity is returned
+  degraded (`state: "authenticated"`, `verified: false`,
+  `reason: "external-unavailable"`); without one the result is
+  `state: "unavailable"`.
+- In pure local mode (no external URL) only the local session counts:
+  `authenticated` on hit, otherwise `anonymous` with `reason: "no-session"`;
+  both have `verified: true`.
+- Example response:
+
+```json
+{
+  "apiVersion": 1,
+  "state": "authenticated",
+  "authenticated": true,
+  "verified": true,
+  "user": { "username": "alice", "isAdmin": false, "roles": ["operations"], "source": "external" },
+  "checkedAt": 1797500000000
+}
+```
+
+- Existing `/api/auth/me`, `/api/auth/capabilities` and
+  `dshLoginAuth.authenticate` / `resolveIdentity` are unchanged; these APIs are
+  purely additive. Responses never expose `dsh_session`, external cookies, or
+  password material.
+- This surface is read-only identity lookup: it changes no authorization
+  boundary and offers no login/logout/user-management writes (those stay under
+  `/api/auth/*`).
 
 ## Security notes
 
@@ -328,6 +418,7 @@ src/
 ├── remote-web-ui-compat.ts  # writes remote-web-ui's enabled+requirePairingForLan+publicBaseUrl (settings-backed, live) to mount its routes & bypass pairing / trust the public host
 ├── capabilities.ts  # capability discovery (deriveCapabilities) + read-probe classifier (isReadProbe/QUIET_DENY_METHODS)
 ├── admin-api.ts      # /api/auth/me + /api/auth/capabilities + /api/auth/admin/* JSON routes (settings-panel backend)
+├── plugin-api.ts     # plugin-facing HTTP API: /api/dsh-login/v1/session + /capabilities
 ├── auth.ts           # Cookie management + constant-time compare helpers
 ├── gateway.ts        # Auth gateway fallback (login wall + serveStatic + peer-aware index render + legacy connection.authorizeIndex)
 ├── login-api.ts      # POST /api/auth/login + logout + setup
