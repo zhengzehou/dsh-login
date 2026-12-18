@@ -209,7 +209,12 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     getSettings: () => ctx.get('settings') as unknown as ReturnType<RemoteWebUiCompatDeps['getSettings']>,
   })
   const distIndex = config.distIndex === '' ? resolveDistIndex() : config.distIndex
-  const gatewayConfig = { ...config, distIndex }
+  // 本地用户直接登录模式（localAuth=true）：完全关闭外部认证接口与外部
+  // 失败跳转地址，登录/会话验证一律走内置 UserStore + /login；默认 false
+  // 保持按 authApiUrl（默认 /webapi/api/v1/dsh/auth/status）外部验证。
+  const localAuth = config.localAuth === true
+  const effectiveLoginRedirectUrl = localAuth ? '' : config.loginRedirectUrl
+  const gatewayConfig = { ...config, distIndex, loginRedirectUrl: effectiveLoginRedirectUrl }
   // 方案 A：配置了接口地址即进入外部身份模式；为空时 behavior 与原来完全一致。
   // 这里只组装纯数据配置，不在此处发请求，避免影响插件启动时序。
   // 两份配置共用其余字段，只有 url 不同：`externalAuth` 用于域名/反代访问，
@@ -225,11 +230,11 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     adminField: config.authApiAdminField,
     adminRoles: config.authApiAdminRoles,
   }
-  const externalAuth: ExternalAuthConfig | undefined = config.authApiUrl === '' ? undefined : {
+  const externalAuth: ExternalAuthConfig | undefined = localAuth || config.authApiUrl === '' ? undefined : {
     ...externalBase,
     url: config.authApiUrl,
   }
-  const externalAuthLocalhost: ExternalAuthConfig | undefined = config.authApiLocalhostUrl === '' ? undefined : {
+  const externalAuthLocalhost: ExternalAuthConfig | undefined = localAuth || config.authApiLocalhostUrl === '' ? undefined : {
     ...externalBase,
     url: config.authApiLocalhostUrl,
   }
@@ -251,7 +256,7 @@ export async function apply(ctx: CordisContext, rawConfig: Config): Promise<void
     autoTrust: config.autoTrustHosts,
     external: externalAuth,
     externalLocalhost: externalAuthLocalhost,
-    loginRedirectUrl: config.loginRedirectUrl,
+    loginRedirectUrl: effectiveLoginRedirectUrl,
   }
 
   // Capture the webRuntime LAN literals so the /api takeover trusts the

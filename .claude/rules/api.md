@@ -45,7 +45,11 @@ other methods 405.
 `authApiUrl` defaults to the same-site path `/webapi/api/v1/dsh/auth/status`;
 relative paths are resolved by `resolveAuthUrl(raw, origin)` against the
 request origin (`originFromRequest`, honouring `x-forwarded-proto`). An empty
-string restores local verification.
+string restores local verification. `localAuth` (default `false`, env
+`DSH_LOGIN_LOCAL_AUTH`) when `true` skips the external auth API entirely:
+`src/index.ts` builds no `external` configs, clears `loginRedirectUrl`, so
+`/login`/`/api/auth/login`/`/api/auth/setup` and the gateway all run pure local
+user-store mode even when `authApiUrl` is set.
 When `config.authApiUrl` is non-empty, `POST /api/auth/login` calls that
 endpoint server-side (`src/external-auth.ts`) instead of `UserStore.verify`.
 Failure → `401 {error:'external authentication failed', redirectUrl?}`; no

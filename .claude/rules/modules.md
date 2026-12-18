@@ -170,7 +170,8 @@ browser calls; the dispatch seam is the effective hook.
 
 ## src/env-config.ts
 - `applyEnvOverrides(config, env = process.env)`：插件 `apply()` 入口调用，返回
-  覆盖后的配置副本。`ENV_KEYS` 列出 11 个 `DSH_LOGIN_*` 变量，覆盖外部登录
+  覆盖后的配置副本。`ENV_KEYS` 列出 `DSH_LOGIN_*` 变量（含
+  `DSH_LOGIN_LOCAL_AUTH` → `localAuth`：true 时跳过外部接口直接本地验证），覆盖外部登录
   全部字段；逗号列表、正整数、布尔（`true/false|1/0|yes/no|on/off`）有解析，
   非法值回退配置值，显式空串覆盖为空（如空 URL 关闭外部模式）。环境变量
   优先级高于 cordis.yml，改后重启 DSH 生效。

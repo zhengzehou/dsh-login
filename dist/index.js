@@ -20,7 +20,8 @@ var Config = z.object({
   quietDenials: z.boolean().default(true),
   apiBridgeAuth: z.boolean().default(true),
   uiRoleGate: z.boolean().default(true),
-  authApiUrl: z.string().default(""),
+  authApiUrl: z.string().default("/webapi/api/v1/dsh/auth/status"),
+  localAuth: z.boolean().default(false),
   authApiLocalhostUrl: z.string().default(""),
   authApiMethod: z.string().default("POST"),
   authApiToken: z.string().default(""),
@@ -4377,6 +4378,7 @@ function provideWebRuntime(ctx, trustedHosts) {
 // src/env-config.ts
 var ENV_KEYS = {
   authApiUrl: "DSH_LOGIN_AUTH_API_URL",
+  localAuth: "DSH_LOGIN_LOCAL_AUTH",
   authApiLocalhostUrl: "DSH_LOGIN_AUTH_API_LOCALHOST_URL",
   authApiMethod: "DSH_LOGIN_AUTH_API_METHOD",
   authApiToken: "DSH_LOGIN_AUTH_API_TOKEN",
@@ -4419,6 +4421,7 @@ function applyEnvOverrides(config, env = process.env) {
   return {
     ...config,
     authApiUrl: text(env, ENV_KEYS.authApiUrl, true) ?? config.authApiUrl,
+    localAuth: bool(env, ENV_KEYS.localAuth, config.localAuth),
     authApiLocalhostUrl: text(env, ENV_KEYS.authApiLocalhostUrl, true) ?? config.authApiLocalhostUrl,
     authApiMethod: text(env, ENV_KEYS.authApiMethod, true) ?? config.authApiMethod,
     authApiToken: text(env, ENV_KEYS.authApiToken) ?? config.authApiToken,
@@ -4979,7 +4982,9 @@ async function apply(ctx, rawConfig) {
     getSettings: () => ctx.get("settings")
   });
   const distIndex = config.distIndex === "" ? resolveDistIndex() : config.distIndex;
-  const gatewayConfig = { ...config, distIndex };
+  const localAuth = config.localAuth === true;
+  const effectiveLoginRedirectUrl = localAuth ? "" : config.loginRedirectUrl;
+  const gatewayConfig = { ...config, distIndex, loginRedirectUrl: effectiveLoginRedirectUrl };
   const externalBase = {
     method: config.authApiMethod,
     token: config.authApiToken,
@@ -4989,11 +4994,11 @@ async function apply(ctx, rawConfig) {
     adminField: config.authApiAdminField,
     adminRoles: config.authApiAdminRoles
   };
-  const externalAuth = config.authApiUrl === "" ? void 0 : {
+  const externalAuth = localAuth || config.authApiUrl === "" ? void 0 : {
     ...externalBase,
     url: config.authApiUrl
   };
-  const externalAuthLocalhost = config.authApiLocalhostUrl === "" ? void 0 : {
+  const externalAuthLocalhost = localAuth || config.authApiLocalhostUrl === "" ? void 0 : {
     ...externalBase,
     url: config.authApiLocalhostUrl
   };
@@ -5011,7 +5016,7 @@ async function apply(ctx, rawConfig) {
     autoTrust: config.autoTrustHosts,
     external: externalAuth,
     externalLocalhost: externalAuthLocalhost,
-    loginRedirectUrl: config.loginRedirectUrl
+    loginRedirectUrl: effectiveLoginRedirectUrl
   };
   const runtime = config.takeOverWebRuntime ? provideWebRuntime(ctx, config.trustedHosts) : void 0;
   const sharedRootWarn = (message) => {

@@ -135,6 +135,7 @@ npm run build:client   # node scripts/build-client.mjs
 
 ```yaml
 authApiUrl: '/webapi/api/v1/dsh/auth/status'  # 默认同站路径；空 = 本地用户库校验
+localAuth: false                                      # 默认 false：走外部接口验证；true = 跳过外部接口，直接走本地用户库校验
 authApiMethod: 'POST'                                 # POST（JSON body）或 GET（query）
 authApiToken: ''                                      # 非空时附加 Authorization: Bearer <token>
 authApiForwardHeaders: []                             # 透传浏览器头，如 ['authorization']
@@ -154,6 +155,7 @@ authApiCheckMethod: 'GET'                              # Cookie 模式的校验�
 | 环境变量 | 对应配置 | 说明 |
 |---|---|---|
 | `DSH_LOGIN_AUTH_API_URL` | `authApiUrl` | 默认 `/webapi/api/v1/dsh/auth/status`；相对路径按请求 Host 解析；空串 = 本地校验 |
+| `DSH_LOGIN_LOCAL_AUTH` | `localAuth` | 默认 `false`；`true` = 跳过外部接口，直接走本地用户库验证与内置 `/login`（忽略 `loginRedirectUrl`） |
 | `DSH_LOGIN_AUTH_API_METHOD` | `authApiMethod` | 表单模式方法（POST/GET） |
 | `DSH_LOGIN_AUTH_API_TOKEN` | `authApiToken` | Bearer token，原样使用不 trim |
 | `DSH_LOGIN_AUTH_API_FORWARD_HEADERS` | `authApiForwardHeaders` | 逗号分隔；空串 = 清空 |
@@ -183,6 +185,7 @@ authApiCheckMethod: 'GET'                              # Cookie 模式的校验�
 约定与注意：
 
 - `authApiUrl` 默认已是同站路径 `/webapi/api/v1/dsh/auth/status`、`authApiCookieMode` 默认 `true`，即**默认启用外部接口 + Cookie 模式**。若你的部署没有这个端点，必须显式设置 `DSH_LOGIN_AUTH_API_URL`，或把它设为空串回到本地用户库校验；要走内置登录表单则设 `DSH_LOGIN_AUTH_API_COOKIE_MODE=false`。
+- 若只想让本地用户直接登录使用（保留默认外部接口配置不动），设 `localAuth: true` 或环境变量 `DSH_LOGIN_LOCAL_AUTH=true`：插件会完全跳过外部认证接口，`/login` 显示内置登录表单（无本地用户时为初始化表单），`/api/auth/login` 直接校验本地用户库密码，未登录请求也跳内置 `/login` 而不跳 `loginRedirectUrl`。
 - 接口只在服务端调用，`authApiToken` 与浏览器凭证不会下发到客户端；期望响应形如 `{"username":"alice","isAdmin":true}`，管理员也可由 `role` / `roles` 字段表达（值命中 `authApiAdminRoles` 即为管理员）。
 - 外部用户名会被规范成 `[A-Za-z0-9_-]{1,32}`（邮箱等非安全名附 8 位 sha256 后缀），因为所有权索引与默认工作区目录都拿它当键。
 - 外部模式下首次初始化 `/api/auth/setup` 返回 403，账号由外部系统管理。校验通过的用户会自动出现在「设置 → 用户管理」列表中，带「外部」标记和最后登录时间；在线状态按有效 `dsh_session` 数实时统计（离线/在线 ×n）。同名本地账号不会被劫持（密码与角色保持原样）。

@@ -20,7 +20,7 @@ afterEach(async () => {
   root = undefined
 })
 
-async function loadComposition(): Promise<{ ctx: Context; port: number; distIndex: string; dataDir: string }> {
+async function loadComposition(options: { authApiUrl?: string; loginRedirectUrl?: string; extra?: string[] } = {}): Promise<{ ctx: Context; port: number; distIndex: string; dataDir: string }> {
   root = await mkdtemp(join(tmpdir(), 'dsh-plugin-entry-'))
   const dist = join(root, 'dist')
   await mkdir(dist, { recursive: true })
@@ -39,11 +39,12 @@ async function loadComposition(): Promise<{ ctx: Context; port: number; distInde
     "  name: '@islibaodong/dsh-login'",
     '  config:',
     '    password: DSH_LOGIN_PASSWORD',
-    "    authApiUrl: ''",
-    "    loginRedirectUrl: ''",
+    `    authApiUrl: '${options.authApiUrl ?? ''}'`,
+    `    loginRedirectUrl: '${options.loginRedirectUrl ?? ''}'`,
     `    distIndex: '${distIndex}'`,
     `    dataDir: '${dataDir}'`,
-    '    sessionTtl: 3600',
+    `    sessionTtl: 3600`,
+    ...(options.extra ?? []),
     '    enabled: true',
     '',
   ].join('\n'))
@@ -163,6 +164,36 @@ describe('dsh-login plugin (full composition)', () => {
     expect(JSON.parse(me.body)).toEqual({ username: 'root', isAdmin: true, usersSidebarVisible: true })
     const anon = await request(port, '/api/auth/me')
     expect(anon.status).toBe(401)
+  })
+
+  it('localAuth=true bypasses the external auth API and validates local users', { timeout: 60_000 }, async () => {
+    // authApiUrl 指向不可达外部地址、loginRedirectUrl 指向外部登录页：开启
+    // localAuth 后两者都应被忽略，未登录跳内置 /login，本地账号可直接登录。
+    const { port } = await loadComposition({
+      authApiUrl: 'http://127.0.0.1:1/webapi/api/v1/dsh/auth/status',
+      loginRedirectUrl: 'http://127.0.0.1:1/external-login',
+      extra: [
+        "    authApiLocalhostUrl: 'http://127.0.0.1:1/webapi/api/v1/dsh/auth/status'",
+        '    localAuth: true',
+      ],
+    })
+    const anon = await request(port, '/')
+    expect(anon.status).toBe(302)
+    expect(anon.headers.get('location')).toBe('/login')
+
+    // 外部模式下 setup 会 403；本地模式可正常初始化首个管理员。
+    const setupCookie = await setupAdmin(port, 's3cret')
+    expect(setupCookie).toContain('dsh_session=')
+    expect((await request(port, '/', { headers: { Cookie: setupCookie } })).status).toBe(200)
+
+    await postJson(port, '/api/auth/logout', {}, setupCookie)
+    const bad = await postJson(port, '/api/auth/login', { username: 'root', password: 'wrong' })
+    expect(bad.status).toBe(401)
+    expect((bad.json as { redirectUrl?: string }).redirectUrl).toBeUndefined()
+    const login = await postJson(port, '/api/auth/login', { username: 'root', password: 's3cret' })
+    expect(login.status).toBe(200)
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]!
+    expect((await request(port, '/', { headers: { Cookie: cookie } })).status).toBe(200)
   })
 
   it('serves the admin JSON routes for admins; the standalone /admin page is gone', { timeout: 60_000 }, async () => {

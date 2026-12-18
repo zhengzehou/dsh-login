@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyEnvOverrides, ENV_KEYS } from '../src/env-config.ts'
-import type { Config } from '../src/config.ts'
+import { Config as ConfigSchema, type Config } from '../src/config.ts'
 
 const base: Config = {
   password: 'DSH_LOGIN_PASSWORD',
@@ -19,6 +19,7 @@ const base: Config = {
   apiBridgeAuth: true,
   uiRoleGate: true,
   authApiUrl: 'https://default.example.com/login',
+  localAuth: false,
   authApiLocalhostUrl: '',
   authApiMethod: 'POST',
   authApiToken: 'default-token',
@@ -35,6 +36,14 @@ const base: Config = {
   authApiFailClosed: true,
   webBasePath: '',
 }
+
+describe('Config defaults', () => {
+  it('defaults to the same-site auth status endpoint with localAuth off', () => {
+    const defaults = ConfigSchema({ password: 'DSH_LOGIN_PASSWORD' })
+    expect(defaults.authApiUrl).toBe('/webapi/api/v1/dsh/auth/status')
+    expect(defaults.localAuth).toBe(false)
+  })
+})
 
 describe('applyEnvOverrides', () => {
   it('keeps every configured value when no variables are set', () => {
@@ -60,6 +69,14 @@ describe('applyEnvOverrides', () => {
 
   it('lets an explicit empty URL disable external mode', () => {
     expect(applyEnvOverrides(base, { [ENV_KEYS.authApiUrl]: '' }).authApiUrl).toBe('')
+  })
+
+  it('toggles local user validation directly via DSH_LOGIN_LOCAL_AUTH', () => {
+    expect(ENV_KEYS.localAuth).toBe('DSH_LOGIN_LOCAL_AUTH')
+    expect(applyEnvOverrides(base, { [ENV_KEYS.localAuth]: 'true' }).localAuth).toBe(true)
+    expect(applyEnvOverrides(base, { [ENV_KEYS.localAuth]: 'on' }).localAuth).toBe(true)
+    expect(applyEnvOverrides({ ...base, localAuth: true }, { [ENV_KEYS.localAuth]: 'false' }).localAuth).toBe(false)
+    expect(applyEnvOverrides({ ...base, localAuth: true }, { [ENV_KEYS.localAuth]: 'maybe' }).localAuth).toBe(true)
   })
 
   it('overrides the loopback-only endpoint independently of the primary one', () => {

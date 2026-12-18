@@ -13,6 +13,7 @@ import type { Config } from './config.ts'
 /** 环境变量名；集中在此，便于文档与测试引用。 */
 export const ENV_KEYS = {
   authApiUrl: 'DSH_LOGIN_AUTH_API_URL',
+  localAuth: 'DSH_LOGIN_LOCAL_AUTH',
   authApiLocalhostUrl: 'DSH_LOGIN_AUTH_API_LOCALHOST_URL',
   authApiMethod: 'DSH_LOGIN_AUTH_API_METHOD',
   authApiToken: 'DSH_LOGIN_AUTH_API_TOKEN',
@@ -69,6 +70,7 @@ export function applyEnvOverrides(config: Config, env: Env = process.env): Confi
   return {
     ...config,
     authApiUrl: text(env, ENV_KEYS.authApiUrl, true) ?? config.authApiUrl,
+    localAuth: bool(env, ENV_KEYS.localAuth, config.localAuth),
     authApiLocalhostUrl: text(env, ENV_KEYS.authApiLocalhostUrl, true) ?? config.authApiLocalhostUrl,
     authApiMethod: text(env, ENV_KEYS.authApiMethod, true) ?? config.authApiMethod,
     authApiToken: text(env, ENV_KEYS.authApiToken) ?? config.authApiToken,

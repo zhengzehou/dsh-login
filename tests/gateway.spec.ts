@@ -64,6 +64,7 @@ const config: Config = {
   sessionTtl: 3600,
   enabled: true,
   authApiUrl: '',
+  localAuth: false,
   authApiMethod: 'POST',
   authApiToken: '',
   authApiForwardHeaders: [],

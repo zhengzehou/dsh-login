@@ -157,6 +157,7 @@ there by the gateway. Leaving `authApiUrl` empty restores the original flow.
 
 ```yaml
 authApiUrl: '/webapi/api/v1/dsh/auth/status'  # default same-site path; empty = local user store
+localAuth: false                                      # default false: external API; true = skip external API, validate local users directly
 authApiMethod: 'POST'                                 # POST (JSON body) or GET (query)
 authApiToken: ''                                      # non-empty = Authorization: Bearer <token>
 authApiForwardHeaders: []                             # e.g. ['authorization']
@@ -185,6 +186,7 @@ and restores local user-store verification.
 | Variable | Config field | Notes |
 |---|---|---|
 | `DSH_LOGIN_AUTH_API_URL` | `authApiUrl` | default `/webapi/api/v1/dsh/auth/status`; relative paths resolve against the request host; empty = local verification |
+| `DSH_LOGIN_LOCAL_AUTH` | `localAuth` | default `false`; `true` = skip the external API and validate local users directly (built-in `/login`, `loginRedirectUrl` ignored) |
 | `DSH_LOGIN_AUTH_API_METHOD` | `authApiMethod` | credential-mode method |
 | `DSH_LOGIN_AUTH_API_TOKEN` | `authApiToken` | used verbatim, not trimmed |
 | `DSH_LOGIN_AUTH_API_FORWARD_HEADERS` | `authApiForwardHeaders` | comma-separated; empty clears |
@@ -245,7 +247,12 @@ Both `authApiUrl` (the same-site path `/webapi/api/v1/dsh/auth/status`) and
 on out of the box. If your deployment does not serve that endpoint, set
 `DSH_LOGIN_AUTH_API_URL` explicitly (or to an empty string to restore local
 user-store verification); to use the built-in login form instead, set
-`DSH_LOGIN_AUTH_API_COOKIE_MODE=false`.
+`DSH_LOGIN_AUTH_API_COOKIE_MODE=false`. To let local users log in directly
+without changing the external API settings, set `localAuth: true` (or
+`DSH_LOGIN_LOCAL_AUTH=true`): the plugin skips the external auth API entirely,
+serves the built-in `/login` form, verifies credentials against the local user
+store, and redirects unauthenticated requests to `/login` instead of
+`loginRedirectUrl`.
 
 Notes: the endpoint is called server-side only; tokens and browser credentials
 are never shipped to the client. External usernames are normalized to

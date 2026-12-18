@@ -109,6 +109,13 @@ export interface Config {
    */
   authApiUrl: string
   /**
+   * 本地用户直接登录开关（默认 false）。false 时按 `authApiUrl`（默认
+   * `/webapi/api/v1/dsh/auth/status`）走外部登录验证；true 时完全跳过外部
+   * 接口，直接使用内置本地用户库校验用户名/密码并签发本地会话，未登录
+   * 请求跳内置 `/login`（忽略 `loginRedirectUrl`）。
+   */
+  localAuth: boolean
+  /**
    * Loopback 场景（浏览器用 localhost / 127.x / ::1 打开 DSH）专用的接口地址。
    * 非空时，Host 为 loopback 的请求改用它；留空则 loopback 也走 `authApiUrl`。
    * 典型用法：`http://localhost:5173/webapi/api/v1/dsh/auth/status` —— 本机开发
@@ -178,7 +185,8 @@ export const Config: z<Config> = z.object({
   quietDenials: z.boolean().default(true),
   apiBridgeAuth: z.boolean().default(true),
   uiRoleGate: z.boolean().default(true),
-  authApiUrl: z.string().default(''),
+  authApiUrl: z.string().default('/webapi/api/v1/dsh/auth/status'),
+  localAuth: z.boolean().default(false),
   authApiLocalhostUrl: z.string().default(''),
   authApiMethod: z.string().default('POST'),
   authApiToken: z.string().default(''),
