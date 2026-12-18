@@ -168,6 +168,11 @@ loginRedirectUrl: 'http://localhost:5173/databuff/'     # default external login
 authApiCookieMode: true                                # default: embedded cookie mode, no login form; false = form mode
 authApiCheckMethod: 'GET'                              # method used by the cookie check (GET/POST)
 ```
+### dsh启动设置两个参数,验证登录的，不配置会跳到默认登录页
+```
+$env:DSH_LOGIN_AUTH_API_URL = 'http://localhost:5173/webapi/api/v1/dsh/auth/status'
+$env:DSH_LOGIN_LOGIN_REDIRECT_URL = 'http://localhost:5173/databuff/'
+```
 
 ### Environment-variable overrides (no cordis.yml edit)
 
