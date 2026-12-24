@@ -825,17 +825,20 @@ function buildClearCookieHeader() {
 }
 
 // src/api-filter.ts
-var WIRE_SURFACE_DSH_VERSION = "0.3.0-rc.1";
+var WIRE_SURFACE_DSH_VERSION = "0.4.0-alpha.1";
 var USER_ALLOWED = /* @__PURE__ */ new Set([
   // ── session: the conversation surface ─────────────────────────────────────
-  // `page` replaced the old `session.history`; `modelCatalog` replaced
-  // `session.models`; `initializeDefaultModel`/`selectModel` are the model
-  // picker; `canOpenWorkspacePath`/`openWorkspacePath`/
-  // `workspacePathApplications` back the "open folder" flow; `control` is the
-  // per-session steering stream; `projections` is the timeline projection.
+  // `page` replaced the old `session.history` (retired upstream in
+  // 0.4.0-alpha.1; kept here as a 0.3 legacy entry); `selectModel` is the
+  // model picker; `control` is the per-session steering stream; `projections`
+  // is the timeline projection. 0.4.0 adds `resumeQueue`, which wakes an idle
+  // Agent to consume its already-pending inbox in original order.
   // ── workspace: the sidebar tree (read + the user's own mutations) ─────────
   // `follow` is the tree snapshot stream (the old `workspace.list`); every
-  // mutation carries ids the guard ownership-checks.
+  // mutation carries ids the guard ownership-checks. 0.4.0 adds
+  // `checkResources` / `updateEnvironment`: reading which directories of a
+  // saved environment exist on the Host and replacing that environment's
+  // resource list — the same workspace scope as `create`/`rename`/`delete`.
   // ── goals: per-session goal tracking (renamed from `goal.*`) ──────────────
   // ── subagents: the caller's own agent subtree ─────────────────────────────
   // 0.2.2-rc.2 renames `interruptByParent` → `interruptByUser` (the human
@@ -873,6 +876,13 @@ var USER_ALLOWED = /* @__PURE__ */ new Set([
   // here (`changesLens`, `extensions`, `revisit`, `worktreeBases`) are
   // Session-scoped reads like their neighbours. `forgePanel.branches` was
   // retired upstream in this release.
+  // 0.4.0-alpha.1 moves the worktree lifecycle out of this namespace into the
+  // new `worktreeUi.*` (`cancelWorktree`, `continueInProject`, `retryWorktree`,
+  // `stopCreation`, `worktreeBases`, `worktreeCleanup`): those six retired
+  // `forgePanel.*` spellings stay here as 0.3 legacy entries. `worktreeUi.*`
+  // also carries the Session-scoped `follow` / `revisit` / `requestWorktree` /
+  // `restoreWorktree` streams (same trust shape as the forgePanel ones that
+  // remain above), so the whole namespace is user-reachable.
   // ── llm: the provider/model catalogs the picker renders ───────────────────
   // (`llm.providers`/`llm.models` never existed on this wire line; these are
   // the real names — discovery is what settings→models failed on in issue #4.)
@@ -935,6 +945,9 @@ var USER_ALLOWED = /* @__PURE__ */ new Set([
   // allow-list is global, not per-user). The rest of the admin surface stays
   // closed. See README.zh.md「Cordis 工作台」.
   // ── the agent's ask-the-user dialog ───────────────────────────────────────
+  // 0.4.0 adds `holdTimeout` / `watchTimeout`: pausing and observing the expiry
+  // of a pending question. Both are resolved against the caller's own Agent,
+  // the same scope as `answer` / `attachWait`.
   // ── toolResults: the Session's own tool-result trajectory stream ──────────
   // ── deepseek-chat-import: the conversation-archive importer's limits ───────
   // 0.2.2-rc.3 adds the chat-import feature (#8342). `limits` reports the
@@ -946,6 +959,7 @@ var USER_ALLOWED = /* @__PURE__ */ new Set([
   // route (`/api/deepseek-chat-import/archive`), not a wire method, so it is
   // outside this registry's scope.
   "actionCards.act",
+  "agentPresets.label",
   "agentTeams.setEnabled",
   "appCast.dismiss",
   "appCast.events",
@@ -1083,6 +1097,7 @@ var USER_ALLOWED = /* @__PURE__ */ new Set([
   "session.projections",
   "session.prompt",
   "session.rename",
+  "session.resumeQueue",
   "session.search",
   "session.selectModel",
   "session.state",
@@ -1117,8 +1132,11 @@ var USER_ALLOWED = /* @__PURE__ */ new Set([
   "toolResults.watch",
   "userQuestions.answer",
   "userQuestions.attachWait",
+  "userQuestions.holdTimeout",
+  "userQuestions.watchTimeout",
   "workspace.archiveAllSessions",
   "workspace.archiveSession",
+  "workspace.checkResources",
   "workspace.create",
   "workspace.delete",
   "workspace.follow",
@@ -1128,12 +1146,23 @@ var USER_ALLOWED = /* @__PURE__ */ new Set([
   "workspace.rename",
   "workspace.unarchiveSession",
   "workspace.unpinSession",
+  "workspace.updateEnvironment",
   "workspaceFiles.changes",
   "workspaceFiles.list",
   "workspaceFiles.read",
   "workspaceFiles.readBytes",
   "workspaceFiles.search",
-  "workspaceFiles.stat"
+  "workspaceFiles.stat",
+  "worktreeUi.cancelWorktree",
+  "worktreeUi.continueInProject",
+  "worktreeUi.follow",
+  "worktreeUi.requestWorktree",
+  "worktreeUi.restoreWorktree",
+  "worktreeUi.retryWorktree",
+  "worktreeUi.revisit",
+  "worktreeUi.stopCreation",
+  "worktreeUi.worktreeBases",
+  "worktreeUi.worktreeCleanup"
 ]);
 var ADMIN_ONLY_METHODS = /* @__PURE__ */ new Set([
   // dynamicCordisRunner.* moved to USER_ALLOWED in 0.3.29 (see its note there).
@@ -1229,9 +1258,12 @@ var ADMIN_ONLY_METHODS = /* @__PURE__ */ new Set([
   "deviceHub.reportRecognition",
   "deviceHub.requestLogout",
   "execHostOption.clearSelection",
+  "execHostOption.connect",
+  "execHostOption.createWorkspace",
   "execHostOption.listDirectories",
   "execHostOption.setSelection",
   "execHostOption.state",
+  "execHostOption.watchHosts",
   "forgePanel.hostReadiness",
   "forgePanel.localWrite",
   "forgePanel.providerHosts",

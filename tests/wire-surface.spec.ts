@@ -6,6 +6,8 @@ import snapshot from './fixtures/wire-surface.json'
 import {
   ADMIN_ONLY_METHODS,
   HOST_INTERNAL_METHODS,
+  LEGACY_0_3_ADMIN_METHODS,
+  LEGACY_0_3_USER_METHODS,
   USER_ALLOWED,
   WIRE_SURFACE,
   WIRE_SURFACE_DSH_VERSION,
@@ -27,6 +29,17 @@ import { enumerateWireSurface } from '../scripts/dump-wire-surface.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const snapshotMethods: readonly string[] = snapshot.methods
 
+/**
+ * 0.3-only methods retired in 0.4.0-alpha.1. They stay in the buckets so one
+ * build serves both the 0.3.x and 0.4.x wire lines, but the snapshot coverage
+ * checks below describe the pinned 0.4 surface and therefore skip them.
+ */
+const legacyMethods: ReadonlySet<string> = new Set([
+  ...LEGACY_0_3_USER_METHODS,
+  ...LEGACY_0_3_ADMIN_METHODS,
+])
+const currentSurface: readonly string[] = [...WIRE_SURFACE].filter(m => !legacyMethods.has(m)).sort()
+
 /** A DSH checkout to cross-check against, when one is reachable. */
 function liveCheckout(): string | undefined {
   const candidates = [
@@ -45,16 +58,16 @@ describe('wire surface classification', () => {
   })
 
   it('covers the snapshot exactly — no unclassified wire method', () => {
-    const classified = new Set([...USER_ALLOWED, ...ADMIN_ONLY_METHODS, ...HOST_INTERNAL_METHODS])
+    const classified = new Set(currentSurface)
     const missing = snapshotMethods.filter(m => !classified.has(m))
     expect(missing).toEqual([])
     expect(classified.size).toBe(snapshotMethods.length)
-    expect([...WIRE_SURFACE].sort()).toEqual([...snapshotMethods].sort())
+    expect(currentSurface).toEqual([...snapshotMethods].sort())
   })
 
   it('has no dead entries — every classified method exists on the wire', () => {
     const live = new Set(snapshotMethods)
-    const dead = [...WIRE_SURFACE].filter(m => !live.has(m)).sort()
+    const dead = currentSurface.filter(m => !live.has(m)).sort()
     expect(dead).toEqual([])
   })
 
@@ -74,16 +87,22 @@ describe('wire surface classification', () => {
     // 0.3.29: the 12 dynamicCordisRunner.* methods moved admin → user so the
     // in-app Cordis workbench boots for ordinary users without `forbidden`.
     // 0.3.0-rc.1: wire 264 → 326; 69 new methods classified, 7 retired.
-    expect(USER_ALLOWED.size).toBe(189)
-    expect(ADMIN_ONLY_METHODS.size).toBe(136)
+    // 0.4.0-alpha.1: wire 326 → 335; 19 new methods classified, 10 retired
+    // (the 10 retired stay in the buckets as 0.3 legacy entries so one build
+    // serves both lines). Pinned 0.4 surface: 198 user / 136 admin / 1.
+    expect(USER_ALLOWED.size).toBe(205)
+    expect(ADMIN_ONLY_METHODS.size).toBe(139)
     expect(HOST_INTERNAL_METHODS.size).toBe(1)
+    expect(LEGACY_0_3_USER_METHODS.size).toBe(7)
+    expect(LEGACY_0_3_ADMIN_METHODS.size).toBe(3)
+    expect(currentSurface.length).toBe(335)
   })
 
   it('cross-checks the live registry when a DSH checkout is reachable', () => {
     const checkout = liveCheckout()
     if (checkout === undefined) {
       // No checkout on this machine: the vendored snapshot is the authority.
-      expect(snapshotMethods.length).toBe(326)
+      expect(snapshotMethods.length).toBe(335)
       return
     }
     const live = enumerateWireSurface(checkout)
@@ -119,6 +138,8 @@ describe('wire surface classification', () => {
       'directoryPicker.createDirectory',
       'workspace.create',
       'workspace.follow',
+      // 0.3-only since 0.4.0-alpha.1 retired it; kept user-allowed so 0.3
+      // profiles keep loading Session pages.
       'session.page',
       'skills.list',
       'goals.create',
@@ -152,6 +173,55 @@ describe('wire surface classification', () => {
       expect(isUserAllowed(method)).toBe(false)
       expect(classifyWireMethod(method)).toBe('admin')
     }
+  })
+
+  it('classifies the 0.4.0-alpha.1 additions (326 → 335)', () => {
+    // Session-scoped / per-user additions: the worktree UI namespace that
+    // replaced the forgePanel worktree lifecycle, the queue/env/question
+    // helpers, and the Session preset label.
+    for (const method of [
+      'agentPresets.label', 'session.resumeQueue',
+      'userQuestions.holdTimeout', 'userQuestions.watchTimeout',
+      'workspace.checkResources', 'workspace.updateEnvironment',
+      'worktreeUi.cancelWorktree', 'worktreeUi.continueInProject',
+      'worktreeUi.follow', 'worktreeUi.requestWorktree',
+      'worktreeUi.restoreWorktree', 'worktreeUi.retryWorktree',
+      'worktreeUi.revisit', 'worktreeUi.stopCreation',
+      'worktreeUi.worktreeBases', 'worktreeUi.worktreeCleanup',
+    ]) {
+      expect(isUserAllowed(method), `${method} must be user-reachable`).toBe(true)
+      expect(classifyWireMethod(method)).toBe('user')
+    }
+    // Host execution-host plumbing stays admin-only.
+    for (const method of [
+      'execHostOption.connect', 'execHostOption.createWorkspace', 'execHostOption.watchHosts',
+    ]) {
+      expect(isUserAllowed(method)).toBe(false)
+      expect(classifyWireMethod(method)).toBe('admin')
+    }
+  })
+
+  it('keeps the 0.3-only methods working for 0.3 profiles', () => {
+    // 0.4.0-alpha.1 retired these ten; they are absent from the snapshot but
+    // remain classified (7 user / 3 admin) so a 0.3 profile is not regressed.
+    for (const method of [
+      'forgePanel.cancelWorktree', 'forgePanel.continueInProject',
+      'forgePanel.retryWorktree', 'forgePanel.stopCreation',
+      'forgePanel.worktreeBases', 'forgePanel.worktreeCleanup',
+      'session.page',
+    ]) {
+      expect(snapshotMethods).not.toContain(method)
+      expect(isUserAllowed(method), `${method} must stay user-allowed for 0.3`).toBe(true)
+      expect(classifyWireMethod(method)).toBe('user')
+    }
+    for (const method of [
+      'execHostOption.clearSelection', 'execHostOption.setSelection', 'execHostOption.state',
+    ]) {
+      expect(snapshotMethods).not.toContain(method)
+      expect(isUserAllowed(method)).toBe(false)
+      expect(classifyWireMethod(method)).toBe('admin')
+    }
+    expect([...legacyMethods].every(m => isKnownWireMethod(m))).toBe(true)
   })
 
   it('admits the dynamicCordisRunner workbench to ordinary users (0.3.29)', () => {

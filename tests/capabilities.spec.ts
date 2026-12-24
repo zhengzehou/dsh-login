@@ -28,7 +28,12 @@ describe('capabilities', () => {
     const caps = deriveCapabilities({ username: 'alice', isAdmin: false })
     expect(caps.domains).not.toContain('credentials')
     expect(caps.domains).not.toContain('settings')
-    expect(caps.domains).not.toContain('agentPresets')
+    // 0.4.0: `agentPresets.label` is a per-Session read (user-reachable), so
+    // the namespace is now mixed and appears in the user domain surface while
+    // the authoring methods stay admin-only (see wire-surface.spec.ts).
+    expect(caps.domains).toContain('agentPresets')
+    expect(caps.methods).toContain('agentPresets.label')
+    expect(caps.methods).not.toContain('agentPresets.select')
     expect(caps.uiPlugins).toEqual(['@islibaodong/dsh-login'])
   })
 
@@ -189,7 +194,7 @@ describe('isReadProbe', () => {
 
 describe('isUserDeniedTwoSegment', () => {
   it('denies admin-only/decoration two-segment domains', () => {
-    for (const d of ['pet', 'credentials', 'agentPresets', 'plugin-manager', 'task-board', 'doctor', 'pair', 'update', 'dsh-web-ui-settings', 'agents', 'pluginMarket']) {
+    for (const d of ['pet', 'credentials', 'agentPreset', 'plugin-manager', 'task-board', 'doctor', 'pair', 'update', 'dsh-web-ui-settings', 'agents', 'pluginMarket']) {
       expect(isUserDeniedTwoSegment(d)).toBe(true)
     }
   })
@@ -197,8 +202,9 @@ describe('isUserDeniedTwoSegment', () => {
   it('never denies user-facing domains (ssh, skill, settings, chat, api)', () => {
     // The deny-list is conservative: any domain an ordinary user could reach
     // (ssh, skill, settings, …) is dispatched as before — a wrong deny here
-    // would regress a real user feature, so these must stay open.
-    for (const d of ['ssh', 'skill', 'settings', 'session', 'workspace', 'api', 'chat']) {
+    // would regress a real user feature, so these must stay open. 0.4.0's
+    // `agentPresets.label` makes agentPresets mixed, so it is method-gated.
+    for (const d of ['ssh', 'skill', 'settings', 'agentPresets', 'session', 'workspace', 'api', 'chat']) {
       expect(isUserDeniedTwoSegment(d)).toBe(false)
     }
   })

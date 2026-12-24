@@ -18,16 +18,28 @@
  * page all landed on a `forbidden` envelope for ordinary users).
  *
  * The lists below are transcribed from the typert wire registry of DSH
- * 0.3.0-rc.1 (`TypertRemoteMap`, one `'<namespace>/<method>'` key per
- * endpoint, 326 in total). The 0.2.3 line was 264 methods; 0.3.0 adds 69 and
- * retires 7 (`session.modelCatalog` / `session.initializeDefaultModel` moved
- * to `models.catalog` / `models.initializeDefaultModel`, the three
- * `session.*WorkspacePath*` reads and `claudeCodeMods.pressBand`/`watchBand`
- * were dropped). The 0.3.0 additions include the device Hub (`deviceHub.*`),
- * connector management (`connectors.*`), the exec-host directory picker
- * (`execHostOption.*`), desktop file opens, Office preview (`officePreview.*`),
- * read-aloud and application-cast namespaces — host-configuration and device
- * namespaces are admin-only, session-scoped preview/catalog methods are user.
+ * 0.4.0-alpha.1 (`TypertRemoteMap`, one `'<namespace>/<method>'` key per
+ * endpoint, 335 in total). The 0.3.0 line was 326 methods; 0.4.0 adds 19 and
+ * retires 10. The new `worktreeUi.*` namespace takes over the Session-scoped
+ * worktree lifecycle methods that used to live under `forgePanel.*`
+ * (`cancelWorktree`, `continueInProject`, `retryWorktree`, `stopCreation`,
+ * `worktreeBases`, `worktreeCleanup`) and mirrors the worktree UI streams
+ * (`follow`, `revisit`, `requestWorktree`, `restoreWorktree`); `session.page`
+ * is retired; `execHostOption.*` drops the host selection pair and gains
+ * `connect` / `createWorkspace` / `watchHosts` (execution-host plumbing,
+ * admin-only); `agentPresets.label`, `session.resumeQueue`,
+ * `userQuestions.watchTimeout` / `holdTimeout` and
+ * `workspace.checkResources` / `updateEnvironment` join the per-user surface.
+ *
+ * ── one build, two wire lines (0.3.x + 0.4.x) ───────────────────────────────
+ * The `dsh-*` peer ranges admit every 0.3.x and 0.4.x line, so the buckets
+ * below are the union of both: the 10 methods retired in 0.4.0-alpha.1 stay
+ * in their old buckets (see {@link LEGACY_0_3_USER_METHODS} /
+ * {@link LEGACY_0_3_ADMIN_METHODS}) so an ordinary user on a 0.3 profile
+ * keeps `session.page` and the `forgePanel.*` worktree calls. On 0.4 those
+ * endpoints do not exist, so the extra entries are inert. The coverage test
+ * subtracts the legacy sets and still requires the 0.4 surface to be
+ * classified exactly.
  *
  * The 0.2.3-alpha.1 baseline that introduced this exhaustive approach was
  * 264 methods; alpha.1 added 38 and removed one (`forgePanel.branches`).
@@ -51,16 +63,16 @@
  *                                   advertised to admins either.
  *
  * `USER_ALLOWED ∪ ADMIN_ONLY_METHODS ∪ HOST_INTERNAL_METHODS` must equal the
- * registry exactly. tests/wire-surface.spec.ts enforces that against the
- * vendored snapshot (tests/fixtures/wire-surface.json) and, when a harness
- * checkout is reachable, against the live registry — so an upstream rename
- * fails the build instead of silently denying a user feature.
+ * pinned registry plus the documented 0.3 legacy entries. tests/wire-surface.spec.ts
+ * enforces that against the vendored snapshot (tests/fixtures/wire-surface.json)
+ * and, when a harness checkout is reachable, against the live registry — so an
+ * upstream rename fails the build instead of silently denying a user feature.
  */
 
 export interface AuthUser { username: string; isAdmin: boolean }
 
 /** DSH release the snapshots in this file were transcribed from. */
-export const WIRE_SURFACE_DSH_VERSION = '0.3.0-rc.1'
+export const WIRE_SURFACE_DSH_VERSION = '0.4.0-alpha.1'
 
 /**
  * The user-facing wire surface: every method an ordinary (non-admin) user may
@@ -81,14 +93,17 @@ export const WIRE_SURFACE_DSH_VERSION = '0.3.0-rc.1'
  */
 export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // ── session: the conversation surface ─────────────────────────────────────
-  // `page` replaced the old `session.history`; `modelCatalog` replaced
-  // `session.models`; `initializeDefaultModel`/`selectModel` are the model
-  // picker; `canOpenWorkspacePath`/`openWorkspacePath`/
-  // `workspacePathApplications` back the "open folder" flow; `control` is the
-  // per-session steering stream; `projections` is the timeline projection.
+  // `page` replaced the old `session.history` (retired upstream in
+  // 0.4.0-alpha.1; kept here as a 0.3 legacy entry); `selectModel` is the
+  // model picker; `control` is the per-session steering stream; `projections`
+  // is the timeline projection. 0.4.0 adds `resumeQueue`, which wakes an idle
+  // Agent to consume its already-pending inbox in original order.
   // ── workspace: the sidebar tree (read + the user's own mutations) ─────────
   // `follow` is the tree snapshot stream (the old `workspace.list`); every
-  // mutation carries ids the guard ownership-checks.
+  // mutation carries ids the guard ownership-checks. 0.4.0 adds
+  // `checkResources` / `updateEnvironment`: reading which directories of a
+  // saved environment exist on the Host and replacing that environment's
+  // resource list — the same workspace scope as `create`/`rename`/`delete`.
   // ── goals: per-session goal tracking (renamed from `goal.*`) ──────────────
   // ── subagents: the caller's own agent subtree ─────────────────────────────
   // 0.2.2-rc.2 renames `interruptByParent` → `interruptByUser` (the human
@@ -126,6 +141,13 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // here (`changesLens`, `extensions`, `revisit`, `worktreeBases`) are
   // Session-scoped reads like their neighbours. `forgePanel.branches` was
   // retired upstream in this release.
+  // 0.4.0-alpha.1 moves the worktree lifecycle out of this namespace into the
+  // new `worktreeUi.*` (`cancelWorktree`, `continueInProject`, `retryWorktree`,
+  // `stopCreation`, `worktreeBases`, `worktreeCleanup`): those six retired
+  // `forgePanel.*` spellings stay here as 0.3 legacy entries. `worktreeUi.*`
+  // also carries the Session-scoped `follow` / `revisit` / `requestWorktree` /
+  // `restoreWorktree` streams (same trust shape as the forgePanel ones that
+  // remain above), so the whole namespace is user-reachable.
   // ── llm: the provider/model catalogs the picker renders ───────────────────
   // (`llm.providers`/`llm.models` never existed on this wire line; these are
   // the real names — discovery is what settings→models failed on in issue #4.)
@@ -188,6 +210,9 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // allow-list is global, not per-user). The rest of the admin surface stays
   // closed. See README.zh.md「Cordis 工作台」.
   // ── the agent's ask-the-user dialog ───────────────────────────────────────
+  // 0.4.0 adds `holdTimeout` / `watchTimeout`: pausing and observing the expiry
+  // of a pending question. Both are resolved against the caller's own Agent,
+  // the same scope as `answer` / `attachWait`.
   // ── toolResults: the Session's own tool-result trajectory stream ──────────
   // ── deepseek-chat-import: the conversation-archive importer's limits ───────
   // 0.2.2-rc.3 adds the chat-import feature (#8342). `limits` reports the
@@ -198,7 +223,7 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   // schedule/session catalog reads. The archive upload itself is an HTTP POST
   // route (`/api/deepseek-chat-import/archive`), not a wire method, so it is
   // outside this registry's scope.
-  'actionCards.act', 'agentTeams.setEnabled', 'appCast.dismiss', 'appCast.events', 'appCast.retry',
+  'actionCards.act', 'agentPresets.label', 'agentTeams.setEnabled', 'appCast.dismiss', 'appCast.events', 'appCast.retry',
   'commands.execute', 'commands.list', 'cotTranslation.limits', 'cotTranslation.translate', 'deepseekChatImport.limits',
   'desktopFiles.applications', 'desktopFiles.canOpen', 'desktopFiles.open', 'directoryPicker.createDirectory', 'directoryPicker.list',
   'directoryPicker.pick', 'dynamicCordisRunner.getClientCode', 'dynamicCordisRunner.inventory', 'dynamicCordisRunner.invoke', 'dynamicCordisRunner.reportClientGuardFailure',
@@ -225,17 +250,19 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
   'schedule.list', 'schedule.run', 'schedule.view', 'session.attachment', 'session.cancel',
   'session.control', 'session.create', 'session.events', 'session.follow', 'session.fork',
   'session.list', 'session.observeEvent', 'session.observeProjections', 'session.observeState', 'session.page',
-  'session.projections', 'session.prompt', 'session.rename', 'session.search', 'session.selectModel',
+  'session.projections', 'session.prompt', 'session.rename', 'session.resumeQueue', 'session.search', 'session.selectModel',
   'session.state', 'session.updateQueue', 'session.wait', 'sessionAutoResume.decide', 'sessionAutoResume.watch',
   'sessionFeedback.record', 'sessionReferenceResolver.candidates', 'sessionStatus.follow', 'sessionStatus.mark', 'skills.list',
   'speech.cancelPreparation', 'speech.catalog', 'speech.configure', 'speech.follow', 'speech.prepare',
   'speech.transcribe', 'subagents.interruptByUser', 'subagents.prompt', 'subagents.selectModelByUser', 'terminal.attach',
   'terminal.close', 'terminal.create', 'terminal.environment', 'terminal.handBack', 'terminal.list',
   'terminal.rename', 'terminal.retain', 'terminal.shells', 'terminal.watch', 'toolResults.watch',
-  'userQuestions.answer', 'userQuestions.attachWait', 'workspace.archiveAllSessions', 'workspace.archiveSession', 'workspace.create',
+  'userQuestions.answer', 'userQuestions.attachWait', 'userQuestions.holdTimeout', 'userQuestions.watchTimeout', 'workspace.archiveAllSessions', 'workspace.archiveSession', 'workspace.checkResources', 'workspace.create',
   'workspace.delete', 'workspace.follow', 'workspace.insertBefore', 'workspace.insertSessionBefore', 'workspace.pinSession',
-  'workspace.rename', 'workspace.unarchiveSession', 'workspace.unpinSession', 'workspaceFiles.changes', 'workspaceFiles.list',
-  'workspaceFiles.read', 'workspaceFiles.readBytes', 'workspaceFiles.search', 'workspaceFiles.stat'
+  'workspace.rename', 'workspace.unarchiveSession', 'workspace.unpinSession', 'workspace.updateEnvironment', 'workspaceFiles.changes', 'workspaceFiles.list',
+  'workspaceFiles.read', 'workspaceFiles.readBytes', 'workspaceFiles.search', 'workspaceFiles.stat',
+  'worktreeUi.cancelWorktree', 'worktreeUi.continueInProject', 'worktreeUi.follow', 'worktreeUi.requestWorktree', 'worktreeUi.restoreWorktree',
+  'worktreeUi.retryWorktree', 'worktreeUi.revisit', 'worktreeUi.stopCreation', 'worktreeUi.worktreeBases', 'worktreeUi.worktreeCleanup'
 ])
 
 /**
@@ -250,6 +277,17 @@ export const USER_ALLOWED: ReadonlySet<string> = new Set([
  *                             composition) get injected into new sessions; they
  *                             are authoring surface, kept admin-only even
  *                             though the client half reads/selects them.
+ *                             0.4.0's `agentPresets.label` is the exception:
+ *                             it reads only the display name/description of
+ *                             the preset a Session already runs under, so it
+ *                             sits in USER_ALLOWED.
+ *  - `execHostOption`       – host execution-host configuration and connection
+ *                             plumbing: directory listing, and 0.4.0's
+ *                             `connect` / `createWorkspace` / `watchHosts`
+ *                             (open a host connection, create a placeholder
+ *                             workspace directory, stream host handles). The
+ *                             0.3 selection pair (`state` / `setSelection` /
+ *                             `clearSelection`) is kept as a legacy admin entry.
  *  - `pluginManager` / `pluginMarket` / `pluginInventory` /
  *    `pluginRegistryProbe`  – install/enable/remove bundles, rewrite the
  *                             instance-wide market index list, enumerate the
@@ -320,8 +358,9 @@ export const ADMIN_ONLY_METHODS: ReadonlySet<string> = new Set([
   'cuaAccess.applications', 'cuaAccess.enablePersistentPtc', 'cuaAccess.openSettings', 'cuaAccess.previewAvailable', 'cuaAccess.ptcConfiguration',
   'cuaAccess.requestPermission', 'cuaAccess.retryApproval', 'cuaAccess.revoke', 'cuaAccess.sessionAppIcon', 'cuaAccess.sessionApps',
   'cuaAccess.setSystemInputBlocked', 'cuaAccess.systemInputConfiguration', 'cuaAccess.systemStatus', 'deviceHub.list', 'deviceHub.presence',
-  'deviceHub.reportBrowserDetails', 'deviceHub.reportRecognition', 'deviceHub.requestLogout', 'execHostOption.clearSelection', 'execHostOption.listDirectories',
-  'execHostOption.setSelection', 'execHostOption.state', 'forgePanel.hostReadiness', 'forgePanel.localWrite', 'forgePanel.providerHosts',
+  'deviceHub.reportBrowserDetails', 'deviceHub.reportRecognition', 'deviceHub.requestLogout', 'execHostOption.clearSelection', 'execHostOption.connect',
+  'execHostOption.createWorkspace', 'execHostOption.listDirectories', 'execHostOption.setSelection', 'execHostOption.state', 'execHostOption.watchHosts',
+  'forgePanel.hostReadiness', 'forgePanel.localWrite', 'forgePanel.providerHosts',
   'forgePanel.reviewActivity', 'forgePanel.reviewChangeRequest', 'forgePanel.reviewChangeState', 'forgePanel.reviewChecks', 'forgePanel.reviewComment',
   'forgePanel.reviewCommits', 'forgePanel.reviewCount', 'forgePanel.reviewDescription', 'forgePanel.reviewDiff', 'forgePanel.reviewLists',
   'forgePanel.reviewMarkReady', 'forgePanel.reviewMerge', 'forgePanel.reviewPoll', 'forgePanel.reviewRefresh', 'forgePanel.reviewRequestReviews',
@@ -352,9 +391,33 @@ export const HOST_INTERNAL_METHODS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * The complete wire surface these buckets classify. Kept as a derived union so
- * the three sets above have one build-time invariant to satisfy and callers
- * have one place to ask "is this a method upstream actually ships?".
+ * 0.3-only wire methods that DSH 0.4.0-alpha.1 retired. They stay inside the
+ * buckets above so one build serves both wire lines: on 0.4 the endpoints do
+ * not exist (the entries are inert), on 0.3 they keep their old
+ * user / admin classification. They are deliberately NOT part of the 0.4
+ * snapshot coverage check in tests/wire-surface.spec.ts.
+ */
+export const LEGACY_0_3_USER_METHODS: ReadonlySet<string> = new Set([
+  'forgePanel.cancelWorktree',
+  'forgePanel.continueInProject',
+  'forgePanel.retryWorktree',
+  'forgePanel.stopCreation',
+  'forgePanel.worktreeBases',
+  'forgePanel.worktreeCleanup',
+  'session.page',
+])
+
+export const LEGACY_0_3_ADMIN_METHODS: ReadonlySet<string> = new Set([
+  'execHostOption.clearSelection',
+  'execHostOption.setSelection',
+  'execHostOption.state',
+])
+
+/**
+ * The complete wire surface these buckets classify (including the 0.3 legacy
+ * entries, which no longer exist on 0.4). Kept as a derived union so the three
+ * sets above have one build-time invariant to satisfy and callers have one
+ * place to ask "is this a method this build knows about?".
  */
 export const WIRE_SURFACE: ReadonlySet<string> = new Set([
   ...USER_ALLOWED,

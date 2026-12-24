@@ -51,8 +51,12 @@ export function userAllowedMethods(): string[] {
  * reach.
  */
 export const ADMIN_ONLY_TWO_SEGMENT_DOMAINS: ReadonlySet<string> = new Set([
-  // config + secrets (admin)
-  'credentials', 'agentPresets', 'agentPreset',
+  // config + secrets (admin). `agentPresets` is NOT here since 0.4.0:
+  // `agentPresets.label` is a per-Session read admitted to ordinary users, so
+  // the namespace is mixed and the method-level allow-list is the boundary
+  // (the authoring methods stay in ADMIN_ONLY_METHODS). `agentPreset` is the
+  // legacy singular spelling.
+  'credentials', 'agentPreset',
   // pairing / update / remote-channel (loopback-only)
   'pair', 'update', 'dsh-desktop-launcher', 'dsh-web-ui-settings', 'web-ui-settings', 'dsh-ssh',
   // admin / decoration UI-plugin domains
