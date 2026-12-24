@@ -1,6 +1,6 @@
 # DSH 0.2.1-alpha.1 compatibility check (2026-10-05; §6 = 2026-10-06 role-gate feature)
 
-Status: **adapted and RELEASED as `@islibaodong/dsh-login@0.2.7`** (npm latest,
+Status: **adapted and RELEASED as `@houze/dsh-login@0.2.7`** (npm latest,
 2026-10-05; git tag `v0.2.7` + master pushed). First adaptation on the
 **0.2.1 tuple line** and the first containing an upstream **removal**: DSH
 0.2.1-alpha.1 deleted the runtime invariant plugins and every `./invariant`
@@ -91,7 +91,7 @@ allow-list change needed.
 
 ## 6. 2026-10-06 — the boot-graph lever IMPLEMENTED as 0.3.0 (per-role whole-UI gate)
 
-Status: **shipped as `@islibaodong/dsh-login@0.3.0`** (git tag `v0.3.0`).
+Status: **shipped as `@houze/dsh-login@0.3.0`** (git tag `v0.3.0`).
 This is the feature the 2026-10-02 §6.5 investigation said was feasible and
 the 2026-10-05 §5 re-check confirmed still valid — now implemented inside
 dsh-login with **zero upstream changes**.

@@ -163,7 +163,7 @@ paired-device channel open despite this should set `apiBridgeAuth: false`
 
 ## 8. Publish record (executed 2026-09-19)
 
-**Published: `@islibaodong/dsh-login@0.2.2` is LIVE on npmjs** (`latest = 0.2.2`,
+**Published: `@houze/dsh-login@0.2.2` is LIVE on npmjs** (`latest = 0.2.2`,
 verified via `npm view dist-tags` against the official registry). Tarball:
 31 files / 144.4 kB, shasum `3e7f02a2c836f5965853e1a2548ef2a984972ac5`.
 

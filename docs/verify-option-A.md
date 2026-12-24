@@ -11,7 +11,7 @@ with a bootable DSH must run.
 
 ```bash
 # 1. install the plugin into a real DSH web profile
-dsh plugin --profile web add PATH_TO_THIS_REPO      # or `github:islibaodong/dsh-login`
+dsh plugin --profile web add PATH_TO_THIS_REPO      # or `github:houze/dsh-login`
 # 2. build the frontend dist (the gateway serves it):
 cd <deepseek-harness checkout> && pnpm run build:web
 # 3. rebuild the plugin's host bundle (package.json main -> dist/index.js):
@@ -109,10 +109,10 @@ for read probes once the seam (B) lands.
 ## E. Engineering items — done in-session
 
 - **(i)** Settings-panel client re-home — **done**: `src/settings-panel.client.js` is now a
-  standalone `dsh.client` (the stale `@islibaodong/dsh-login/connection` re-export and the
+  standalone `dsh.client` (the stale `@houze/dsh-login/connection` re-export and the
   `connection` provision were removed — the native `connection` row owns /api).
   `scripts/build-client.mjs` rebuilds `dist/client.js` as a single-registration
-  `__ModuleLoader__.load({ id:"@islibaodong/dsh-login", factory })` closure. `package.json`
+  `__ModuleLoader__.load({ id:"@houze/dsh-login", factory })` closure. `package.json`
   `build` = `build:host && build:client`.
 - **(ii)/(iii)** Host bundle + build pipeline — **done/verified**: `build-host.mjs` bundles
   `src/index.ts` → `dist/index.js`; stale `dist/connection*.js` removed; `vendor/` and removed

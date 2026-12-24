@@ -36,7 +36,7 @@ async function loadComposition(options: { authApiUrl?: string; loginRedirectUrl?
     // dsh-login takes over the fallback seat; frontend-static is not
     // included because both would try to claim the fallback handler.
     "- id: login",
-    "  name: '@islibaodong/dsh-login'",
+    "  name: '@houze/dsh-login'",
     '  config:',
     '    password: DSH_LOGIN_PASSWORD',
     `    authApiUrl: '${options.authApiUrl ?? ''}'`,
@@ -54,7 +54,7 @@ async function loadComposition(options: { authApiUrl?: string; loginRedirectUrl?
   context.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-host-webserver', HttpServer],
-    ['@islibaodong/dsh-login', DshLogin],
+    ['@houze/dsh-login', DshLogin],
   ])
   context.loader.internal = {
     version: 'v2',

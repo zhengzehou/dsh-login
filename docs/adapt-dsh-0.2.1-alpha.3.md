@@ -1,6 +1,6 @@
 # DSH 0.2.1-alpha.3 compatibility check (2026-10-15)
 
-Status: **adapted and RELEASED as `@islibaodong/dsh-login@0.3.3`** (npm latest;
+Status: **adapted and RELEASED as `@houze/dsh-login@0.3.3`** (npm latest;
 git tag `v0.3.3` + master pushed). DSH 0.2.1-alpha.3 (published 2026-10-14,
 868 commits past the alpha.2 merge) ships the **first native role-based
 enforcement primitive** — the new `packages/api/remote-access` package, an

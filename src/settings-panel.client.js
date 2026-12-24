@@ -1134,10 +1134,10 @@ function (require) {
   // (data-plugin + a stable data-plugin-css tag id, deduped by that id) so
   // HMR re-materialization reuses the tag instead of stacking duplicates.
   if (typeof document !== 'undefined') {
-    var styleTagId = '@islibaodong/dsh-login/settings-panel.css'
+    var styleTagId = '@houze/dsh-login/settings-panel.css'
     if (document.querySelector('style[data-plugin-css=' + JSON.stringify(styleTagId) + ']') === null) {
       var styleEl = document.createElement('style')
-      styleEl.dataset.plugin = '@islibaodong/dsh-login'
+      styleEl.dataset.plugin = '@houze/dsh-login'
       styleEl.dataset.pluginCss = styleTagId
       styleEl.textContent = CSS
       document.head.append(styleEl)

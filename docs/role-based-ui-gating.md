@@ -139,7 +139,7 @@ Verdict and effort estimate in §3/§4 unchanged; the gateway auth-provider rada
 (dsh-login 0.3.14): **zero upstream movement since the 11-14 watch** —
 origin/master tip still `39163dd30f` (2026-11-13 15:37 +0800), backlog still
 608 commits past `dsh-v0.2.2-rc.3`, no new tag, every npm peer `next` still
-0.2.2-rc.3, `@islibaodong/dsh-login` `latest` still 0.3.14.
+0.2.2-rc.3, `@houze/dsh-login` `latest` still 0.3.14.
 
 | Claim in §2 | Re-verified evidence |
 |---|---|
@@ -154,7 +154,7 @@ estimate unchanged.
 **2026-11-16 (scheduled watch)** — no new DSH release (newest tag still
 `dsh-v0.2.2-rc.3`; origin/master tip still `39163dd30f` — zero upstream movement
 since the 11-14 watch; every npm peer `next` still 0.2.2-rc.3;
-`@islibaodong/dsh-login` `latest` still 0.3.14):
+`@houze/dsh-login` `latest` still 0.3.14):
 
 | Claim in §2 | Re-verified evidence |
 |---|---|
@@ -169,7 +169,7 @@ so §4's condition (a)/(b) has not fired. Verdict and effort estimate unchanged.
 **2026-11-17 (scheduled watch)** — no new DSH release (newest tag still
 `dsh-v0.2.2-rc.3` → `38a6a5c965`; origin/master tip still `39163dd30f`, backlog
 still 608 commits; every npm peer `next` still 0.2.2-rc.3;
-`@islibaodong/dsh-login` `latest` now 0.3.15). dsh-login 0.3.15 (the 用户管理
+`@houze/dsh-login` `latest` now 0.3.15). dsh-login 0.3.15 (the 用户管理
 main-sidebar rework) is current, released 2026-11-17.
 
 | Claim in §2 | Re-verified evidence |

@@ -14,7 +14,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const PACKAGE_ID = '@islibaodong/dsh-login'
+const PACKAGE_ID = '@houze/dsh-login'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const panelSource = readFileSync(join(repoRoot, 'src/settings-panel.client.js'), 'utf8')
 

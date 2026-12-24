@@ -292,7 +292,7 @@ describe('plugin HTTP API (/api/dsh-login/v1)', () => {
     const caps = adminRes.json.capabilities as { methods: string[]; domains: string[]; uiPlugins: string[] }
     expect(Array.isArray(caps.methods)).toBe(true)
     expect(caps.methods.length).toBeGreaterThan(0)
-    expect(caps.uiPlugins).toContain('@islibaodong/dsh-login')
+    expect(caps.uiPlugins).toContain('@houze/dsh-login')
     expect(adminRes.json.user).toMatchObject({ username: 'root', isAdmin: true, roles: ['admin'] })
 
     const anonRes = await getJson(port, '/api/dsh-login/v1/capabilities')

@@ -1,6 +1,6 @@
 # 发布手册：插件市场收录 + npm 发布
 
-> 实战沉淀于 2026-08-21 ~ 08-27 的首次发布（PR [awesome-dsh-plugin#2555](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/2555) + npm `@islibaodong/dsh-login@0.1.0`）。
+> 实战沉淀于 2026-08-21 ~ 08-27 的首次发布（PR [awesome-dsh-plugin#2555](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/2555) + npm `@houze/dsh-login@0.1.0`）。
 > 后续再发新插件、或更新本插件时照此清单走，可避开我们踩过的每一个坑。
 
 ---
@@ -31,9 +31,9 @@ git fetch upstream main --unshallow   # 浅克隆必须补全历史，否则 fet
 git checkout -B add-<plugin> upstream/main
 
 # 3. 写条目文件：data/plugins/<owner>__<repo>.yml
-cat > data/plugins/islibaodong__dsh-login.yml <<'EOF'
-url: https://github.com/islibaodong/dsh-login
-name: islibaodong/dsh-login
+cat > data/plugins/houze__dsh-login.yml <<'EOF'
+url: https://github.com/houze/dsh-login
+name: houze/dsh-login
 category: security
 description:
   en: 'Multi-user login gateway for the DSH web UI: the first visit creates the admin account, admins add and manage users in the GUI settings panel, ordinary users see only their own conversations, and unauthenticated visitors are redirected to /login.'
@@ -101,7 +101,7 @@ gh pr create --repo awesome-dsh-plugin/awesome-dsh-plugin --base main \
 1. **`package.json` 必须有 `repository` 字段回指本仓库**——市场 probe-npm 靠它自动
    建立 GitHub↔npm 映射；没有它两者不关联。
    ```json
-   "repository": { "type": "git", "url": "git+https://github.com/islibaodong/dsh-login.git" }
+   "repository": { "type": "git", "url": "git+https://github.com/houze/dsh-login.git" }
    ```
 2. **`files` 白名单**（不带就整个仓库进包）：
    ```json
@@ -127,7 +127,7 @@ npm publish --access public --registry=https://registry.npmjs.org
    - `--otp=<6位码>` 只对验证器 App 的 TOTP 有效（注意是 **6 位**，不是 8 位恢复码）
    - 没有验证器 App 时走 **granular access token**：
      npmjs.com → Settings → Access Tokens → Granular Access Token：
-     Read and write + 勾 `@islibaodong` scope + **启用 bypass 2FA**。
+     Read and write + 勾 `@houze` scope + **启用 bypass 2FA**。
      然后临时 npmrc 发布（用完即删 + 网页端 Revoke token）：
      ```bash
      cat > .npmrc.publish <<EOF
@@ -139,7 +139,7 @@ npm publish --access public --registry=https://registry.npmjs.org
    - 环境变量方式 `NPM_CONFIG_//registry.../:_authToken` 在 bash 里非法（变量名带斜杠），
      必须走 npmrc 文件。
 
-3. **scope 包必须 `--access public`**（`@islibaodong/dsh-login` 默认会按私有包计费拒绝）。
+3. **scope 包必须 `--access public`**（`@houze/dsh-login` 默认会按私有包计费拒绝）。
 
 4. 发布后无需通知市场：probe-npm 从 registry 自动采集，**yml 里手写 `npm:` 字段
    会被校验拒收**。

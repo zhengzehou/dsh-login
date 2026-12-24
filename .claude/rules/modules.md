@@ -193,7 +193,7 @@ browser calls; the dispatch seam is the effective hook.
 ## src/settings-panel.client.js
 - Settings-panel browser half (plain JS, appended verbatim to
   `dist/client.js`): a wrapper factory that materializes the re-stamped
-  connection client (`@islibaodong/dsh-login/connection`, same-bundle
+  connection client (`@houze/dsh-login/connection`, same-bundle
   require) and returns one wire-root plugin — `inject: []`, `inner.apply`
   runs synchronously to provide `connection`. NEVER add a hard inject here:
   this fiber is the only `connection` provider (shipped row disabled) and
@@ -235,7 +235,7 @@ browser calls; the dispatch seam is the effective hook.
 - Regenerates `dist/client.js`: copies the shipped connection client bundle
   (from node_modules or `$DSH_HARNESS_CHECKOUT`), re-stamps the
   `window.__ModuleLoader__.load({ id: ... })` banner to the internal id
-  `@islibaodong/dsh-login/connection`, drops the sourceMappingURL comment,
+  `@houze/dsh-login/connection`, drops the sourceMappingURL comment,
   then appends the settings-panel wrapper registration under the package id.
   Run via `npm run build:client` after upgrading
   `@deepseek-ai/dsh-client-connection` or editing

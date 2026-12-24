@@ -30,7 +30,7 @@ describe('dsh-login browser client bundle (merge gate, Option A)', () => {
     // Module-loader handoff stamped with dsh-login's package id (the scanner
     // keys boot-graph rows by the entry/package name).
     expect(bundle).toContain('window.__ModuleLoader__.load')
-    expect(bundle).toContain('"@islibaodong/dsh-login"')
+    expect(bundle).toContain('"@houze/dsh-login"')
   })
 
   it('is self-contained: no cross-plugin require of the shipped connection bundle', () => {
@@ -47,7 +47,7 @@ describe('dsh-login browser client bundle (merge gate, Option A)', () => {
     // the native connection row owns /api, so there is no wire re-stamp).
     expect(bundle.match(/window\.__ModuleLoader__\.load\(/g)).toHaveLength(1)
     // The graph-row registration wraps the settings panel directly.
-    expect(bundle).toContain('window.__ModuleLoader__.load({ id: "@islibaodong/dsh-login"')
+    expect(bundle).toContain('window.__ModuleLoader__.load({ id: "@houze/dsh-login"')
     expect(bundle).not.toContain('dsh-login/connection')
     expect(bundle).toContain('settings.section')
     expect(bundle).toContain('/api/auth/admin/users/disable')

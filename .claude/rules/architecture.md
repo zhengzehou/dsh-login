@@ -73,4 +73,4 @@ vitest.config.ts declares no aliases).
 
 ## Deployment
 No Dockerfile. Installed as DSH plugin:
-`dsh plugin --profile web add github:islibaodong/dsh-login`
+`dsh plugin --profile web add github:houze/dsh-login`

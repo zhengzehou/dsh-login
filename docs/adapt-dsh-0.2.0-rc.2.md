@@ -1,6 +1,6 @@
 # DSH 0.2.0-rc.2 compatibility check (2026-09-29/30, verified 2026-09-30)
 
-Status: **adapted and RELEASED as `@islibaodong/dsh-login@0.2.5`** (npm latest,
+Status: **adapted and RELEASED as `@houze/dsh-login@0.2.5`** (npm latest,
 2026-09-30T02:55Z; git tag `v0.2.5` + master pushed). First release on the
 **0.2.0 tuple line** — unlike the 0.1.7-line rc.1/rc.2 checks, the existing
 peer ranges could not admit a 0.2.0 prerelease, so a peer retarget + release
@@ -112,7 +112,7 @@ the newest runtime.
 - **Local run is on 0.2.0-rc.2**: the `~/.dsh/profiles/web` store carries
   `dsh-base` / `dsh-web-app` / `dsh-client-connection` / `dsh-host-webserver` /
   `dsh-credentials` / `dsh-web-frontend` / `dsh-host-frontend-static` all at
-  **`0.2.0-rc.2`**, with `@islibaodong/dsh-login@0.2.6` installed from the
+  **`0.2.0-rc.2`**, with `@houze/dsh-login@0.2.6` installed from the
   github channel. (`dsh-client-runtime` is absent from the store — the
   fold-into-`dsh-client-modules` of 2026-08-23 is real; never diff that path.)
 

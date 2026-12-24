@@ -1,7 +1,7 @@
 # DSH 0.1.7-rc.2 compatibility check (2026-09-28)
 
 Status: **adapted and verified, no release required** — the published
-`@islibaodong/dsh-login@0.2.4` already runs on DSH `0.1.7-rc.2` (its peer
+`@houze/dsh-login@0.2.4` already runs on DSH `0.1.7-rc.2` (its peer
 ranges admit rc.2 under the node-semver tuple rule, and rc.1's boot-time
 compatibility admission passes unchanged), so 0.2.4 stays the current
 release. This repo's devDeps were pinned to `^0.1.7-rc.2` and the full

@@ -1,5 +1,5 @@
 {
-  "name": "@islibaodong/dsh-login",
+  "name": "@houze/dsh-login",
   "description": "Multi-user authentication gateway plugin for the DSH Web GUI, with per-role whole-UI gating",
   "version": "0.4.2",
   "type": "module",
@@ -25,6 +25,7 @@
     "node": "^24.22.3 || >=26.13.1"
   },
   "license": "MIT",
+  "author": "houze",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -98,7 +99,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/islibaodong/dsh-login.git"
+    "url": "git+https://github.com/houze/dsh-login.git"
   },
   "files": [
     "src",

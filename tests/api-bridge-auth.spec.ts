@@ -458,7 +458,7 @@ async function loadComposition(apiBridgeAuth: boolean): Promise<{ port: number }
     "    host: '127.0.0.1'",
     '    port: 0',
     "- id: login",
-    "  name: '@islibaodong/dsh-login'",
+    "  name: '@houze/dsh-login'",
     '  config:',
     '    password: DSH_LOGIN_PASSWORD',
     "    authApiUrl: ''",
@@ -475,7 +475,7 @@ async function loadComposition(apiBridgeAuth: boolean): Promise<{ port: number }
   context.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-host-webserver', HttpServer],
-    ['@islibaodong/dsh-login', DshLogin],
+    ['@houze/dsh-login', DshLogin],
   ])
   context.loader.internal = {
     version: 'v2',

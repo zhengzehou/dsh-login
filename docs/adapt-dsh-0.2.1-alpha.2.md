@@ -1,6 +1,6 @@
 # DSH 0.2.1-alpha.2 compatibility check (2026-10-10)
 
-Status: **adapted and RELEASED as `@islibaodong/dsh-login@0.3.2`** (npm latest;
+Status: **adapted and RELEASED as `@houze/dsh-login@0.3.2`** (npm latest;
 git tag `v0.3.2` + master pushed). DSH 0.2.1-alpha.2 (published 2026-10-09,
 first 0.2.1-tuple publish since alpha.1) adds TLS to the webserver, reworks the
 LAN/trust plumbing around a new `webStartup` service, and **retires the

@@ -125,7 +125,7 @@ export const ADMIN_ONLY_UI_PLUGINS: readonly string[] = [
 
 /** UI plugin ids always available (the login gateway's own panel + model core). */
 const CORE_UI_PLUGINS: readonly string[] = [
-  '@islibaodong/dsh-login',
+  '@houze/dsh-login',
 ]
 
 /** Capabilities advertised for one identity. */

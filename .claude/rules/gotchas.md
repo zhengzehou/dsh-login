@@ -267,7 +267,7 @@
   a boot token**, but once dsh-login is mounted the URL has NO token (the
   login wall owns the entry — that difference is itself the "wall is mounted"
   signal). To mount dsh-login in a temp profile: `npm pack`, `npm install
-  <tgz>` inside `<DSH_HOME>\profiles\web`, append `"@islibaodong/dsh-login"`
+  <tgz>` inside `<DSH_HOME>\profiles\web`, append `"@houze/dsh-login"`
   to `dsh.profile.bundles` in the profile `package.json` (rewrite BOM-free,
   UTF-8 no-BOM), then reboot — a running server does not hot-load bundles.
 - **PowerShell 5.1 + curl.exe JSON (2026-11-14):** single-quoted JSON bodies
@@ -279,9 +279,9 @@
 - **npm dist-tag propagation (2026-11-14, confirmed twice):** right after a
   successful `npm publish` the packument CDN can serve a stale copy for
   several minutes — `npm view ... dist-tags` showed 0.3.13 while 0.3.14 was
-  already accepted (`+ @islibaodong/dsh-login@0.3.14` printed). Verify with a
+  already accepted (`+ @houze/dsh-login@0.3.14` printed). Verify with a
   no-cache HTTP GET of the packument
-  (`Invoke-WebRequest https://registry.npmjs.org/@islibaodong%2Fdsh-login`),
+  (`Invoke-WebRequest https://registry.npmjs.org/@houze%2Fdsh-login`),
   not by polling `npm view` through the same CDN.
 - `scripts/dump-wire-surface.mjs` **writes** `tests/fixtures/wire-surface.json`
   when run from the CLI (it exists to regenerate the vendored snapshot), so it

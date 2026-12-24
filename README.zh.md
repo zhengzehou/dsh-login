@@ -37,7 +37,7 @@ DSH 的 Web GUI 本身**没有登录**——它按“单用户、localhost”设
 ---
 ## 当前状态
 
-**当前源码：`@islibaodong/dsh-login@0.4.1`（未发布）** —— 已适配 DSH **0.4.0-alpha.1**（线面 335、三桶 198 / 136 / 1，Node 下限 `^24.22.3 || >=26.13.1`）；同一构建同时支持 **0.3.x**（0.4 下架的 10 个方法作为 0.3 兼容条目保留，实际桶为 205 / 139 / 1）。Node 26 + 0.4.0-alpha.1 全量测试 **30 文件通过 / 1 文件失败（6 个 loopback-relay 用例因环境无法绑定 `127.0.0.2` 失败；0.3 周期遗留的 8 个全组合基线失败现已通过）**。最后一个已发布版本是 0.3.20（跟随 DSH 0.2.3-alpha.2）。各版本详细说明见 [GitHub Releases](https://github.com/islibaodong/dsh-login/releases)。本次适配见 [`docs/adapt-dsh-0.4.0-alpha.1.md`](docs/adapt-dsh-0.4.0-alpha.1.md)，上一次见 [`docs/adapt-dsh-0.3.0-rc.1.md`](docs/adapt-dsh-0.3.0-rc.1.md)。
+**当前源码：`@houze/dsh-login@0.4.1`（未发布）** —— 已适配 DSH **0.4.0-alpha.1**（线面 335、三桶 198 / 136 / 1，Node 下限 `^24.22.3 || >=26.13.1`）；同一构建同时支持 **0.3.x**（0.4 下架的 10 个方法作为 0.3 兼容条目保留，实际桶为 205 / 139 / 1）。Node 26 + 0.4.0-alpha.1 全量测试 **30 文件通过 / 1 文件失败（6 个 loopback-relay 用例因环境无法绑定 `127.0.0.2` 失败；0.3 周期遗留的 8 个全组合基线失败现已通过）**。最后一个已发布版本是 0.3.20（跟随 DSH 0.2.3-alpha.2）。各版本详细说明见 [GitHub Releases](https://github.com/houze/dsh-login/releases)。本次适配见 [`docs/adapt-dsh-0.4.0-alpha.1.md`](docs/adapt-dsh-0.4.0-alpha.1.md)，上一次见 [`docs/adapt-dsh-0.3.0-rc.1.md`](docs/adapt-dsh-0.3.0-rc.1.md)。
 
 0.3.20 适配 **0.2.3-alpha.2** 并修好了它暴露的那一个回归：**根路由**。alpha.2 本身是「仅 vendor + Node 下限」的版本（cordis 4.2.0-alpha.1、schemastery 3.20.0-alpha.1、loader 1.2.0-alpha.1，`packages/` 下只有三处改写注释），因此线面**逐字节不变**，仍为 **264 个方法**（146 user / 117 admin / 1 host-internal）。但 alpha.1 已经给核心加了一条精确 `/` 路由（`packages/client/remote-connection/src/index.ts:150`，`kind:'exact', path:'/', auth:'anonymous'`，提交 `5313ad4bfa`）：匿名访问得到核心自己的「Connect to this Host」卡片，**已登录**浏览器则被交给 `readResource('index.html')`——而当 fallback 席位持有的是 *handler*（dsh-login 正是如此）时它回 **404**。alpha.2 实测：匿名 `/` → 401 核心卡片而非 `302 /login`，owner `/` → 404。重复注册 `(kind, path)` 会被拒绝，核心路由无法替换；0.3.20 改为在 **`webserver/request` 瀑布**（先于命名路由分发）上接管 GET/HEAD `/`（不带 `token` 参数），交给插件自己的网关（`src/root-route.ts`）——登录墙恢复（`302 /login`，或带 minted peer 渲染的首页），而 `/?token=…` 仍落到原生 token 监听器。alpha.2 也是这条线上**第一个能从 npm 启动**的 alpha（此前缺失的 `cordis-plugin-loader` 导出已发布），因此本版本在 Node **24.22.3** 上完成真实 npm 运行时验证（上游新下限是 `^24.22.3 || >=26.13.1`）。上游仍无多用户模型（见「上游多用户观察」）。细节见 [`docs/adapt-dsh-0.2.3-alpha.2.md`](docs/adapt-dsh-0.2.3-alpha.2.md)。
 
@@ -53,7 +53,7 @@ DSH 的 Web GUI 本身**没有登录**——它按“单用户、localhost”设
 
 0.3.14 是**纯重钉版本**：DSH 0.2.2-rc.2 → rc.3 之间插件挂载的所有 seam 均字节稳定，线面仅新增 1 个方法（`deepseekChatImport.limits`，对话归档导入器的上传限额探测——上游声明 owner-only，本插件按 user 放行）。已在 rc.3 运行时下实测验证（登录墙、owner 225 / user 140 的能力面切分）。
 
-0.3.12 是**安全修复版本**，修复 [issue #11](https://github.com/islibaodong/dsh-login/issues/11)：流式方法（`workspace.follow` 工作区树、以及带 id 的 `session.page` 等调用）走 `/api/remote.mux` WebSocket，只拦 POST 的桥墙完全看不见——普通用户可枚举并切入他人的工作区。0.3.12 起插件内置 **dispatch-seam guard**：连接准入要求浏览器路径携带有效 dsh-login 会话（含 WebSocket upgrade），分发 seam 对每次浏览器调用逐用户把关——非 user 方法拒绝、id 参数过归属校验、`workspace.follow` 逐帧过滤。同时带上已合并的 PR #12 修复（DSH 0.2.2 登录后主页 400）与 CI 重写（Node 24 矩阵、dist 新鲜度闸门）。
+0.3.12 是**安全修复版本**，修复 [issue #11](https://github.com/houze/dsh-login/issues/11)：流式方法（`workspace.follow` 工作区树、以及带 id 的 `session.page` 等调用）走 `/api/remote.mux` WebSocket，只拦 POST 的桥墙完全看不见——普通用户可枚举并切入他人的工作区。0.3.12 起插件内置 **dispatch-seam guard**：连接准入要求浏览器路径携带有效 dsh-login 会话（含 WebSocket upgrade），分发 seam 对每次浏览器调用逐用户把关——非 user 方法拒绝、id 参数过归属校验、`workspace.follow` 逐帧过滤。同时带上已合并的 PR #12 修复（DSH 0.2.2 登录后主页 400）与 CI 重写（Node 24 矩阵、dist 新鲜度闸门）。
 
 ### 兼容历史
 
@@ -77,14 +77,14 @@ DSH 的 Web GUI 本身**没有登录**——它按“单用户、localhost”设
 | 0.3.7 | 0.2.1-rc.3 | 上游纯客户端 UI 版本，适配面零影响 |
 | 0.3.6 | 0.2.1-rc.2 | issue #4：按真实线面重推放行清单 |
 
-更早版本见 [Releases 页面](https://github.com/islibaodong/dsh-login/releases)。
+更早版本见 [Releases 页面](https://github.com/houze/dsh-login/releases)。
 
 ### 上游多用户观察
 
 上游 DSH 仍**没有原生用户账号**——没有用户存储、没有登录、没有身份 UI。0.2.1 → 0.2.3 之间上游加的是面向非 owner Peer 的只授权 RBAC 引擎（`packages/api/remote-access`）与多主体连接机制；它不拦 owner 主体，而 dsh-login 用户全部以 owner 主体抵达。**0.2.3-alpha.2 只是确认了这个形状**（对该 tag 全量 grep `multi.?user|multiuser|role.?based|rbac` 仅两处命中：`remote-access` 的说明段与 `apps/desktop` 里的 NSIS `initMultiUser` 安装器宏）：`PrincipalMap` 只声明 `owner` 一种主体，所有自带 provider 都 mint owner Peer，生产环境唯一的非 owner 类型仍是 LiveShare 的 `share-viewer`，策略引擎只在 `principal.kind !== 'owner'` 时被查询。dsh-login 仍是账号/认证层。
 - **普通用户只能使用会话功能。** 在 option A 下 `/api` 由原生 `connection`/`api-gateway` 持有并按 agent 键控；按用户隔离由三道 seam 组成——前两道随插件内置、默认生效：
   1. **桥墙方法门 + 响应收窄（`apiBridgeAuth`）**——普通用户的 POST 分发只放行 `USER_ALLOWED` 白名单方法，白名单外直接拒绝（`quietDenials` 默认开时回 wire 正确的 forbidden envelope，否则 403）；`session.list`/`session.search`/`workspace.list` 响应收窄为仅含自己拥有的会话/工作区；
-  2. **dispatch-seam 守卫（0.3.12 起内置，自动生效——修复 [issue #11](https://github.com/islibaodong/dsh-login/issues/11)）**——连接准入要求浏览器路径携带有效 dsh-login 会话（含 `/api/remote.mux` WebSocket upgrade），并把 dsh-login 身份打标到每个浏览器 peer；分发 seam（`dispatchRpc`/`openWireStream`）随后对每次浏览器调用逐用户把关：非 user 方法拒绝、全部 id 参数（`sessionId`/`workspaceId`/`agentId`/…）过归属校验、`workspace.follow` 流逐帧过滤（镜像上游 per-principal 语义：baseline 收窄、delivered 集合记账、可见性丢失 replace 重同步、未知帧 fail-closed）。未打标 peer（launch-token CLI/SDK、宿主内部调用）保持上游原语义。
+  2. **dispatch-seam 守卫（0.3.12 起内置，自动生效——修复 [issue #11](https://github.com/houze/dsh-login/issues/11)）**——连接准入要求浏览器路径携带有效 dsh-login 会话（含 `/api/remote.mux` WebSocket upgrade），并把 dsh-login 身份打标到每个浏览器 peer；分发 seam（`dispatchRpc`/`openWireStream`）随后对每次浏览器调用逐用户把关：非 user 方法拒绝、全部 id 参数（`sessionId`/`workspaceId`/`agentId`/…）过归属校验、`workspace.follow` 流逐帧过滤（镜像上游 per-principal 语义：baseline 收窄、delivered 集合记账、可见性丢失 replace 重同步、未知帧 fail-closed）。未打标 peer（launch-token CLI/SDK、宿主内部调用）保持上游原语义。
   3. **REMOTE 层守卫（`wrapRemoteGateway`，导出、可选）**——面向部署方的组合原语，包装网关公开 API（见 [`docs/compose-guard.md`](docs/compose-guard.md)）；0.3.12 起内置守卫已覆盖浏览器流量，组合它属于额外的纵深防御。
   其余一律禁止：
   - 物理层允许清单：面向用户的线方法面（`USER_ALLOWED`，DSH 0.2.3-alpha.2 实际暴露的 264 个方法中的 158 个）——`session.*`（prompt/page/modelCatalog/selectModel/fork/attachment、events/observe/state 族等）、`workspace.*`、`goals.*`、`subagents.*`、`terminal.*`、`job.*`、只读 `workspaceFiles.*`/`officeKit.*` 文档预览、`llm.*` 模型选择读取、`skills.list`、`commands.*`、`directoryPicker.*`、`schedule.*`、`speech.*`、`userQuestions.*`、`messageFeedback.*`、`sessionFeedback.record`、`fileUploads.upload`、`fileReferences.list`、`permissionPresets.catalog`/`set`、`sessionStatus.mark`/`follow`、`productAnalytics.*`、`cotTranslation.*`、`sessionReferenceResolver.candidates`、`remoteAccess.follow` 授权流，以及按会话的 forge 面（`forgePanel.*`、`toolResults.watch`、`actionCards.act`、`pluginRecommendations.describe`）；其他任何线上方法都会被拒绝。清单对 wire 面是穷尽的：上游改名或新增方法而没分类时，`tests/wire-surface.spec.ts` 会失败（见 [`docs/adapt-dsh-0.2.1-rc.2-issue-4.md`](docs/adapt-dsh-0.2.1-rc.2-issue-4.md)）
@@ -124,7 +124,7 @@ DSH ≥ 0.1.5-alpha.1 下 dsh-login **不再接管 `/api` 通道**：`cordis.pat
 
 **主机信任按请求实时求值。** 围栏不再用静态列表，而是一组去重后的「有效集」——web runtime 的 LAN 字面量 + `trustedHosts` + 持久化白名单（`src/hosts.ts`）。每次成功登录/setup 都会自动学习请求 Host（受 `autoTrustHosts` 控制，默认开启），因此经 frp/隧道访问的公网主机**登录一次即被信任**；已学习的主机立即生效、删除后无需重启即失效。
 
-客户端侧，本包自带一个独立的 `dsh.client`（`dist/client.js`，由 `scripts/build-client.mjs` 生成）：一个 `__ModuleLoader__.load({ id:"@islibaodong/dsh-login", factory })` 注册，应用 `src/settings-panel.client.js` 并注册「设置 → 用户管理/账户」分区（样式走框架 `--dsw-alias-*` 主题令牌；`dsh.client.inject` 列举 `@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-locale`）。不再重打上游 connection 客户端。重新生成：
+客户端侧，本包自带一个独立的 `dsh.client`（`dist/client.js`，由 `scripts/build-client.mjs` 生成）：一个 `__ModuleLoader__.load({ id:"@houze/dsh-login", factory })` 注册，应用 `src/settings-panel.client.js` 并注册「设置 → 用户管理/账户」分区（样式走框架 `--dsw-alias-*` 主题令牌；`dsh.client.inject` 列举 `@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-locale`）。不再重打上游 connection 客户端。重新生成：
 
 ```bash
 npm run build:client   # node scripts/build-client.mjs

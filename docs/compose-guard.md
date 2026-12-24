@@ -22,7 +22,7 @@ dsh-login 不再接管 `/api`。此时按用户隔离分两层：
 
 ## 前置条件
 
-- `@islibaodong/dsh-login@>=0.3.0` 已安装并启用（`apiBridgeAuth: true`，默认）。
+- `@houze/dsh-login@>=0.3.0` 已安装并启用（`apiBridgeAuth: true`，默认）。
 - dsh-login 已把所有权 sidecar 发布为 `dshLoginOwnership` 服务（0.3.0 起，`src/index.ts` 接线）。
 - 组合行声明 `inject`（或等效的行排序机制）使其**晚于** dsh-login 行运行，否则
   `getDshLoginOwnership(ctx)` 拿不到 sidecar（`composeDshLoginGuard` 会原样返回未包装网关——
@@ -38,7 +38,7 @@ dsh-login 不再接管 `/api`。此时按用户隔离分两层：
 ```js
 // dsh-login-guard-row.mjs
 // composeDshLoginGuard 等胶水从宿主 bundle（包主入口 dist/index.js）导出
-import { composeDshLoginGuard } from '@islibaodong/dsh-login'
+import { composeDshLoginGuard } from '@houze/dsh-login'
 
 export function apply(ctx) {
   ctx.effect(() => {

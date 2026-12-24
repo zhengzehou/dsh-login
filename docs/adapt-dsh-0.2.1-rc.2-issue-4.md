@@ -1,7 +1,7 @@
 # 0.3.6 — issue #4: the ordinary-user allow-list drifted off the wire surface
 
-> Applies to: `@islibaodong/dsh-login` 0.3.6, DSH 0.2.1-rc.2.
-> Fixes: [issue #4](https://github.com/islibaodong/dsh-login/issues/4).
+> Applies to: `@houze/dsh-login` 0.3.6, DSH 0.2.1-rc.2.
+> Fixes: [issue #4](https://github.com/houze/dsh-login/issues/4).
 > Supersedes the "the wire method registry needed no edits" claim in the 0.3.5 notes:
 > the *upstream* registry did not change between 0.2.1-alpha.5 and rc.2, but dsh-login's
 > copy of it had already fallen behind in 0.2.x and nothing detected that.

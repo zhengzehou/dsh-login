@@ -4,7 +4,7 @@
 
 ## 概览
 
-- **包名**: `@islibaodong/dsh-login` v0.1.0（MIT，ESM，`main: src/index.ts`）
+- **包名**: `@houze/dsh-login` v0.1.0（MIT，ESM，`main: src/index.ts`）
 - **定位**: DSH Web GUI 的**单密码认证网关插件**（Cordis 插件）
 - **插件名 / 注入**: `name = 'dsh-login'`，`inject = ['webServer', 'credentials']`
 - **测试**: `vitest run`（`pnpm test`）

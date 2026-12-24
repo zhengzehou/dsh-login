@@ -34,7 +34,7 @@ describe('capabilities', () => {
     expect(caps.domains).toContain('agentPresets')
     expect(caps.methods).toContain('agentPresets.label')
     expect(caps.methods).not.toContain('agentPresets.select')
-    expect(caps.uiPlugins).toEqual(['@islibaodong/dsh-login'])
+    expect(caps.uiPlugins).toEqual(['@houze/dsh-login'])
   })
 
   it('userAllowedMethods matches the allow-list exactly', () => {

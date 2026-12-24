@@ -1,7 +1,7 @@
 # dsh-login bundle patch: insert the plugin and take over the web runtime.
 #
 # Applied as a bundle layer when installed via
-#   dsh plugin --profile web add github:islibaodong/dsh-login
+#   dsh plugin --profile web add github:houze/dsh-login
 # (this file is declared in package.json's dsh.bundle.patch).
 #
 # Accounts: no pre-configuration needed. On first visit the /login page shows
@@ -28,7 +28,7 @@
 # provider (src/web-auth.ts), and the index is rendered with that Peer.
 - insert:
     - id: dsh-login
-      name: '@islibaodong/dsh-login'
+      name: '@houze/dsh-login'
       config:
         password: DSH_LOGIN_PASSWORD
         # distIndex: '' resolves @deepseek-ai/dsh-web-frontend/dist automatically.

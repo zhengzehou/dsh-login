@@ -1392,7 +1392,7 @@ var ADMIN_ONLY_UI_PLUGINS = [
   "@linxin666/dsh-liangshen"
 ];
 var CORE_UI_PLUGINS = [
-  "@islibaodong/dsh-login"
+  "@houze/dsh-login"
 ];
 function deriveCapabilities(user) {
   if (user.isAdmin) {

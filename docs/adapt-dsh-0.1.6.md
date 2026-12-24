@@ -116,9 +116,9 @@ seat, `/api/auth/*` routes, and the patch rows are all still owned the same way)
 
 ## 7. Publish record (executed 2026-09-17)
 
-**Published: `@islibaodong/dsh-login@0.2.1` is LIVE on npmjs** (`latest = 0.2.1`),
+**Published: `@houze/dsh-login@0.2.1` is LIVE on npmjs** (`latest = 0.2.1`),
 plus git tag `v0.2.1` and `master` pushed to GitHub (plugin install channel
-`dsh plugin add github:islibaodong/dsh-login`).
+`dsh plugin add github:houze/dsh-login`).
 
 The publish path followed the 0.2.0 runbook and hit the same 2FA walls:
 
@@ -141,7 +141,7 @@ The publish path followed the 0.2.0 runbook and hit the same 2FA walls:
    run in an **interactive terminal window** (non-TTY gets the redacted-URL
    EOTP error; interactive npm auto-opens the browser, polls, and completes) →
    user approved the 2FA prompt in the browser → 0.2.1 live.
-5. Verified: `npm view @islibaodong/dsh-login dist-tags` → `{"latest":"0.2.1"}`.
+5. Verified: `npm view @houze/dsh-login dist-tags` → `{"latest":"0.2.1"}`.
 
 Hygiene note: `npm login` writes a fresh `//registry.npmjs.org/:_authToken`
 into `~/.npmrc`; consider revoking it on npmjs.com after this publish if the

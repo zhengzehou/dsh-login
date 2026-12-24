@@ -228,7 +228,7 @@ describe('alpha.1 connection admission (full composition)', () => {
       '  config:',
       '    trustedHosts: []',
       "- id: login",
-      "  name: '@islibaodong/dsh-login'",
+      "  name: '@houze/dsh-login'",
       '  config:',
       '    password: DSH_LOGIN_PASSWORD',
       "    authApiUrl: ''",
@@ -246,7 +246,7 @@ describe('alpha.1 connection admission (full composition)', () => {
     const modules = new Map<string, unknown>([
       ['@deepseek-ai/dsh-host-webserver', HttpServer],
       ['@deepseek-ai/dsh-client-connection', Connection],
-      ['@islibaodong/dsh-login', DshLogin],
+      ['@houze/dsh-login', DshLogin],
     ])
     context.loader.internal = {
       version: 'v2',
